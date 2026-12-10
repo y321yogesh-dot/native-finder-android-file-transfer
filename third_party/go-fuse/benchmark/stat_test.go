@@ -1,0 +1,308 @@
+// Copyright 2016 the Go-FUSE Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package benchmark
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/hanwen/go-fuse/v3/fs"
+	"github.com/hanwen/go-fuse/v3/fuse"
+	"github.com/hanwen/go-fuse/v3/internal/testutil"
+)
+
+func setupFS(node fs.InodeEmbedder, N int, tb testing.TB) string {
+	return setupFSWithOptions(node, &fs.Options{}, tb)
+}
+
+func setupFSWithOptions(node fs.InodeEmbedder, opts *fs.Options, tb testing.TB) string {
+	opts.Debug = testutil.VerboseTest()
+	mountPoint := tb.TempDir()
+	server, err := fs.Mount(mountPoint, node, opts)
+	if err != nil {
+		tb.Fatalf("cannot mount %v", err)
+	}
+	tb.Cleanup(func() {
+		err := server.Unmount()
+		if err != nil {
+			log.Println("error during unmount", err)
+		}
+	})
+	return mountPoint
+}
+
+func TestNewStatFs(t *testing.T) {
+	fs := &StatFS{}
+	for _, n := range []string{
+		"file.txt", "sub/dir/foo.txt",
+		"sub/dir/bar.txt", "sub/marine.txt"} {
+		fs.AddFile(n, fuse.Attr{Mode: syscall.S_IFREG})
+	}
+
+	wd := setupFS(fs, 1, t)
+
+	names, err := os.ReadDir(wd)
+	if err != nil {
+		t.Fatalf("failed: %v", err)
+	}
+	if len(names) != 2 {
+		t.Error("readdir /", names)
+	}
+
+	fi, err := os.Lstat(wd + "/sub")
+	if err != nil {
+		t.Fatalf("failed: %v", err)
+	}
+	if !fi.IsDir() {
+		t.Error("mode", fi)
+	}
+	names, err = os.ReadDir(wd + "/sub")
+	if err != nil {
+		t.Fatalf("failed: %v", err)
+	}
+	if len(names) != 2 {
+		t.Error("readdir /sub", names)
+	}
+	names, err = os.ReadDir(wd + "/sub/dir")
+	if err != nil {
+		t.Fatalf("failed: %v", err)
+	}
+	if len(names) != 2 {
+		t.Error("readdir /sub/dir", names)
+	}
+
+	fi, err = os.Lstat(wd + "/sub/marine.txt")
+	if err != nil {
+		t.Fatalf("failed: %v", err)
+	}
+	if fi.Mode()&os.ModeType != 0 {
+		t.Error("mode", fi)
+	}
+}
+
+func BenchmarkGoFSStat(b *testing.B) {
+	b.StopTimer()
+	fs := &StatFS{}
+
+	wd, _ := os.Getwd()
+	fileList := wd + "/testpaths.txt"
+	files := ReadLines(fileList)
+	for _, fn := range files {
+		fs.AddFile(fn, fuse.Attr{Mode: syscall.S_IFREG})
+	}
+
+	mnt := setupFS(fs, b.N, b)
+
+	for i, l := range files {
+		files[i] = filepath.Join(mnt, l)
+	}
+
+	threads := runtime.GOMAXPROCS(0)
+	if err := TestingBOnePass(b, threads, fileList, mnt); err != nil {
+		b.Fatalf("TestingBOnePass: %v", err)
+	}
+}
+
+func readdir(d string) (int, error) {
+	f, err := os.Open(d)
+	if err != nil {
+		return 0, err
+	}
+	names, err := f.Readdirnames(-1)
+	if err != nil {
+		f.Close()
+		return 0, err
+	}
+	return len(names), f.Close()
+}
+
+func BenchmarkGoFSParallelReaddir(b *testing.B) {
+	root := &StatFS{}
+	for i := 0; i < 16; i++ {
+		root.AddFile(fmt.Sprintf("file%02d", i), fuse.Attr{Mode: syscall.S_IFREG})
+	}
+	mnt := setupFS(root, b.N, b)
+	b.ReportAllocs()
+	runBulkstat(b, "-mode=readdir", runtime.GOMAXPROCS(0), b.N, mnt)
+}
+
+func BenchmarkReadDirEnt(b *testing.B) {
+	const N = 500
+	root := &StatFS{}
+	for i := 0; i < N; i++ {
+		root.AddFile(fmt.Sprintf("file%03d", i), fuse.Attr{Mode: syscall.S_IFREG})
+	}
+	mnt := setupFS(root, b.N, b)
+	if n, err := readdir(mnt); err != nil {
+		b.Fatal(err)
+	} else if n != N {
+		b.Fatalf("got %d entries, want %d", n, N)
+	}
+
+	// Report time per directory entry.
+	reads := (b.N + N - 1) / N
+	b.ReportAllocs()
+	runBulkstat(b, "-mode=readdir", 1, reads, mnt)
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(reads*N), "ns/op")
+}
+
+func benchmarkNegStat(b *testing.B, opts *fs.Options, inProcess bool) {
+	mnt := setupFSWithOptions(&StatFS{}, opts, b)
+	fn := mnt + "/nonexistent"
+
+	var st syscall.Stat_t
+	if err := syscall.Stat(fn, &st); err != syscall.ENOENT {
+		b.Fatalf("got %v, want ENOENT", err)
+	}
+	b.ReportAllocs()
+	if !inProcess {
+		runBulkstat(b, "-mode=negstat", 1, b.N, mnt)
+		return
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := syscall.Stat(fn, &st); err != syscall.ENOENT {
+			b.Fatalf("got %v, want ENOENT", err)
+		}
+	}
+	b.StopTimer()
+}
+
+func BenchmarkNegStatUncached(b *testing.B) {
+	benchmarkNegStat(b, &fs.Options{}, false)
+}
+
+// BenchmarkNegStatUncachedInProcess stats from the server's process,
+// so client and server share the Go runtime.
+func BenchmarkNegStatUncachedInProcess(b *testing.B) {
+	benchmarkNegStat(b, &fs.Options{}, true)
+}
+
+func BenchmarkNegStatCached(b *testing.B) {
+	dt := time.Hour
+	benchmarkNegStat(b, &fs.Options{
+		NegativeTimeout: &dt,
+	}, false)
+}
+
+// runBulkstat times bulkstat.bin running n operations of the given
+// mode against prefix. The client runs in a separate process, so its
+// CPU time and allocations are not attributed to the FUSE server.
+func runBulkstat(b *testing.B, mode string, threads, n int, prefix string, args ...string) {
+	b.Helper()
+	if err := bulkstat(b, mode, threads, n, prefix, args...); err != nil {
+		b.Fatalf("bulkstat %s: %v", mode, err)
+	}
+}
+
+func bulkstat(b *testing.B, mode string, threads, n int, prefix string, args ...string) error {
+	cmd := exec.Command("./bulkstat.bin",
+		mode,
+		fmt.Sprintf("-cpu=%d", threads),
+		fmt.Sprintf("-prefix=%s", prefix),
+		fmt.Sprintf("-N=%d", n),
+		fmt.Sprintf("-quiet=%v", !testutil.VerboseTest()))
+	cmd.Args = append(cmd.Args, args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	b.ResetTimer()
+	b.StartTimer()
+	err := cmd.Run()
+	b.StopTimer()
+	return err
+}
+
+func TestingBOnePass(b *testing.B, threads int, filelist, mountPoint string) error {
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	err := bulkstat(b, "-mode=stat", threads, b.N, mountPoint, filelist)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		return err
+	}
+
+	if testutil.VerboseTest() {
+		fmt.Printf("GC count %d, total GC time: %d ns/file\n",
+			after.NumGC-before.NumGC, (after.PauseTotalNs-before.PauseTotalNs)/uint64(b.N))
+	}
+	return nil
+}
+
+func BenchmarkLibfuseHighlevelThreadedStat(b *testing.B) {
+	b.StopTimer()
+
+	wd, _ := os.Getwd()
+	if _, err := os.Stat(wd + "/cstatfs"); err != nil {
+		b.Skip(err)
+	}
+	fileList := wd + "/testpaths.txt"
+	lines := ReadLines(fileList)
+	unique := map[string]int{}
+	for _, l := range lines {
+		unique[l] = 1
+		dir, _ := filepath.Split(l)
+		for dir != "/" && dir != "" {
+			unique[dir] = 1
+			dir = filepath.Clean(dir)
+			dir, _ = filepath.Split(dir)
+		}
+	}
+
+	out := []string{}
+	for k := range unique {
+		out = append(out, k)
+	}
+
+	f, err := os.CreateTemp("", "")
+	if err != nil {
+		b.Fatalf("failed: %v", err)
+	}
+	sort.Strings(out)
+	for _, k := range out {
+		f.Write([]byte(fmt.Sprintf("/%s\n", k)))
+	}
+	f.Close()
+
+	mountPoint, err := os.MkdirTemp("", "")
+	if err != nil {
+		b.Fatalf("MkdirTemp: %v", err)
+	}
+
+	cmd := exec.Command(wd+"/cstatfs",
+		"-o",
+		"entry_timeout=0.0,attr_timeout=0.0,ac_attr_timeout=0.0,negative_timeout=0.0",
+		mountPoint)
+	cmd.Env = append(os.Environ(),
+		fmt.Sprintf("STATFS_INPUT=%s", f.Name()))
+	cmd.Start()
+
+	bin, err := exec.LookPath("fusermount")
+	if err != nil {
+		b.Fatalf("failed: %v", err)
+	}
+	stop := exec.Command(bin, "-u", mountPoint)
+	if err != nil {
+		b.Fatalf("failed: %v", err)
+	}
+	defer stop.Run()
+
+	time.Sleep(100 * time.Millisecond)
+	os.Lstat(mountPoint)
+	threads := runtime.GOMAXPROCS(0)
+	if err := TestingBOnePass(b, threads, fileList, mountPoint); err != nil {
+		b.Fatalf("TestingBOnePass %v", err)
+	}
+}

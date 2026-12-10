@@ -1,0 +1,50 @@
+#!/bin/zsh
+# android-mount — mount an Android phone (MTP) as a Finder volume.
+#
+#   android-mount        mount in the foreground (Ctrl-C unmounts)
+#   android-mount -b     mount in the background and reveal it in Finder
+#
+# Uses macFUSE's FSKit backend: no kernel extension, no reboot, no Recovery.
+#
+# Note: Android hides its storage while the phone is locked. Keep the phone
+# unlocked (or enable Developer options -> Stay awake) while transferring.
+set -u
+export PATH="/opt/homebrew/bin:$PATH"
+
+MOUNTPOINT="/Volumes/Android"
+USB_TIMEOUT=20000
+
+if [ ! -x /opt/homebrew/bin/go-mtpfs ]; then
+  echo "go-mtpfs is missing from /opt/homebrew/bin (run install.sh)" >&2
+  exit 1
+fi
+
+if mount | grep -q " on ${MOUNTPOINT} "; then
+  echo "already mounted at ${MOUNTPOINT}"
+  [ "${1:-}" = "-b" ] && open "${MOUNTPOINT}"
+  exit 0
+fi
+
+# Remove a stale mount point left behind by an earlier crash.
+if [ -d "${MOUNTPOINT}" ] && ! mount | grep -q " on ${MOUNTPOINT} "; then
+  umount -f "${MOUNTPOINT}" 2>/dev/null
+fi
+
+if [ "${1:-}" = "-b" ]; then
+  nohup /opt/homebrew/bin/go-mtpfs -backend fskit -usb-timeout "${USB_TIMEOUT}" \
+    "${MOUNTPOINT}" >/tmp/android-mount.log 2>&1 &
+  for _ in {1..20}; do
+    sleep 1
+    mount | grep -q " on ${MOUNTPOINT} " && break
+  done
+  if mount | grep -q " on ${MOUNTPOINT} "; then
+    echo "mounted at ${MOUNTPOINT}"
+    open "${MOUNTPOINT}"
+  else
+    echo "mount failed:" >&2
+    tail -n 5 /tmp/android-mount.log >&2
+    exit 1
+  fi
+else
+  exec /opt/homebrew/bin/go-mtpfs -backend fskit -usb-timeout "${USB_TIMEOUT}" "${MOUNTPOINT}"
+fi

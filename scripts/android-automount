@@ -1,0 +1,97 @@
+#!/bin/zsh
+# android-automount — keep an Android phone mounted at /Volumes/Android.
+#
+# Runs under launchd (see com.pinchiyadav.android-automount). It watches for
+# an MTP device on the USB bus and mounts it as soon as the phone exposes
+# storage (i.e. once "File transfer" is selected), then unmounts when the
+# phone is unplugged or switched away from MTP.
+#
+# Detection uses the USB interface descriptor (class 6 = still image / PTP,
+# subclass 1, protocol 1 = MTP), read from ioreg without opening the device.
+#
+# A successful mount is itself proof that the phone is exposing storage:
+# go-mtpfs exits before mounting if the phone reports no storage areas
+# (which is what happens while the phone is locked). So there is no need to
+# second-guess it by listing the volume.
+set -u
+export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+MOUNTPOINT="/Volumes/Android"
+GO_MTPFS="/opt/homebrew/bin/go-mtpfs"
+USB_TIMEOUT=20000
+POLL=5              # seconds between checks
+FAIL_BACKOFF=10     # extra delay after a failed mount attempt
+MOUNT_WAIT=10       # seconds to wait for a mount to come up
+LOG="/tmp/android-automount.log"
+
+log() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+
+# True when a USB device exposing the MTP interface is attached.
+mtp_present() {
+  ioreg -r -c IOUSBHostInterface -l 2>/dev/null | awk '
+    /"bInterfaceClass" = 6/     { c = 1 }
+    /"bInterfaceSubClass" = 1/  { s = 1 }
+    /"bInterfaceProtocol" = 1/  { p = 1 }
+    END { exit !(c && s && p) }'
+}
+
+is_mounted() { mount | grep -q " on ${MOUNTPOINT} "; }
+
+# Anchor the pattern so it matches only the go-mtpfs daemon itself, never a
+# shell whose command line merely contains the path (pkill -f would kill it).
+daemon_running() { pgrep -f "^${GO_MTPFS} " >/dev/null 2>&1; }
+kill_daemon()    { pkill -f "^${GO_MTPFS} " 2>/dev/null; }
+
+force_unmount() {
+  kill_daemon
+  sleep 1
+  umount "${MOUNTPOINT}" 2>/dev/null \
+    || umount -f "${MOUNTPOINT}" 2>/dev/null \
+    || diskutil unmount force "${MOUNTPOINT}" >/dev/null 2>&1
+  # Remove the empty mountpoint directory macFUSE leaves behind.
+  [ -d "${MOUNTPOINT}" ] && rmdir "${MOUNTPOINT}" 2>/dev/null
+}
+
+# If launchd stops us (restart, logout), take the mount down with us so we
+# don't leave a stale volume whose backing daemon is gone.
+trap 'kill_daemon; umount -f "${MOUNTPOINT}" 2>/dev/null' EXIT TERM INT HUP
+
+log "watcher started (poll ${POLL}s)"
+
+while true; do
+  delay="${POLL}"
+
+  if mtp_present; then
+    if is_mounted && daemon_running; then
+      : # healthy, leave it alone
+    else
+      log "MTP device present, not mounted -> mounting"
+      force_unmount
+      nohup "${GO_MTPFS}" -backend fskit -usb-timeout "${USB_TIMEOUT}" \
+        "${MOUNTPOINT}" >>"${LOG}" 2>&1 &
+
+      mounted=0
+      for _ in {1..${MOUNT_WAIT}}; do
+        sleep 1
+        is_mounted && { mounted=1; break; }
+      done
+
+      if (( mounted )); then
+        log "mounted OK at ${MOUNTPOINT}"
+      else
+        # Phone locked or still in charging mode: go-mtpfs refused to mount.
+        # Back off a little so we don't hammer the device, then retry.
+        log "mount not up yet (phone locked / not File transfer) -> retry"
+        kill_daemon
+        delay="${FAIL_BACKOFF}"
+      fi
+    fi
+  else
+    if is_mounted || daemon_running; then
+      log "MTP device gone -> unmounting"
+      force_unmount
+    fi
+  fi
+
+  sleep "${delay}"
+done

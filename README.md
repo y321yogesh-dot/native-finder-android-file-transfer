@@ -1,0 +1,116 @@
+# Android phone as a Finder volume (macFUSE FSKit, no kernel extension)
+
+Mounts an Android phone over USB‑MTP as a normal browsable volume in Finder,
+using **macFUSE's FSKit backend** — no kernel extension, no Recovery Mode,
+no third‑party GUI app.
+
+- **Volume:** `/Volumes/Android` (a neutral name — not tied to any one phone)
+- **Read & write:** both work
+- **Visible in Finder:** yes
+
+## Why this exists
+
+macOS has **no native MTP support** at all. A phone plugged in via "File
+transfer" is not a disk; nothing mounts it, and Finder ignores it. The only
+way to get a real Finder volume is to add a FUSE filesystem that speaks MTP.
+This repo is that stack, made to work on Apple Silicon + macOS 27.
+
+## How it works
+
+```
+ phone (MTP over USB)
+        │  libusb
+        ▼
+ go-mtpfs  ──────────►  macFUSE  ──────────►  /Volumes/Android
+ (patched fork)          FSKit backend         (Finder volume)
+```
+
+- **`go-mtpfs`** implements the MTP protocol and exposes it as a FUSE
+  filesystem. It is vendored here (`src/go-mtpfs`) with local fixes.
+- **macFUSE** (5.5.0, installed separately) provides the FUSE layer. Its
+  **FSKit** backend runs entirely in user space as a File System Extension,
+  so no kernel extension or security downgrade is required.
+- **`go-fuse/v3`** (vendored in `third_party/go-fuse`) is patched so macFUSE
+  shows its extension‑approval dialog.
+
+## Install
+
+Prerequisites (Homebrew): `go`, `libusb`, and the **macFUSE** cask
+(5.5.0+). macFUSE's FSKit extension must be approved in
+**System Settings → General → Login Items & Extensions → File System
+Extensions**. See `notes/macfuse-fskit.md` if the toggles are greyed out.
+
+```sh
+./install.sh
+```
+
+This builds the binaries into `/opt/homebrew/bin`, installs the helper
+scripts, and loads the launchd watcher.
+
+## Use
+
+Just plug in the phone, unlock it, and choose **File transfer**. The watcher
+mounts it automatically and it appears in Finder.
+
+Manual control, if ever needed:
+
+```sh
+android-mount -b     # mount and open in Finder
+android-unmount      # unmount cleanly
+```
+
+Diagnostic (talks MTP directly, bypassing Finder):
+
+```sh
+mtptest -debug              # create / write / read-back test over MTP
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/go-mtpfs/` | patched go-mtpfs fork + `mtptest/` diagnostic |
+| `third_party/go-fuse/` | patched go-fuse v3 (vendored for the FSKit fix) |
+| `scripts/` | `android-mount`, `android-unmount`, `android-automount` |
+| `launchd/` | the LaunchAgent that runs the watcher |
+| `notes/` | background: the macFUSE FSKit workaround |
+| `install.sh` | build + install everything |
+
+## Local fixes carried in the fork
+
+Both are upstream bugs in `hanwen/go-mtpfs` (base commit `90e1693`):
+
+1. **`mtp/mtp.go` — write fix (the important one).** `bulkWrite` ended every
+   data send with a zero‑length USB transfer whenever the payload fit in the
+   first packet. On macOS's libusb that transfer *blocks until the USB
+   timeout*, so every file creation stalled 20–30 s, macOS gave up with
+   `EIO`, and writes appeared to fail. Now the terminating packet is only
+   sent when the streaming loop actually wrote data ending on a packet
+   boundary.
+2. **`mtp/select.go` — crash guard.** `FindDevices` indexed an empty device
+   list (`DeviceList.Done`), panicking when no phone was attached.
+
+## Gotchas
+
+- **Locked phone = hidden storage.** Android withholds MTP storage while the
+  phone is locked; the mount then fails (the tool says so) and the watcher
+  retries. Locking an *already mounted* phone makes the volume look empty
+  until you unlock. Enable **Developer options → Stay awake** to avoid this.
+- **One phone at a time.** The mount point is fixed at `/Volumes/Android`.
+- **macFUSE upgrades.** A macFUSE upgrade (or a major macOS update) can reset
+  the FSKit extension approval — re-approve it, see `notes/macfuse-fskit.md`.
+- **Eject before unplugging.** MTP has no journaling; yanking mid‑write can
+  truncate a file.
+
+## Managing the watcher
+
+```sh
+# stop
+launchctl bootout gui/$(id -u)/com.pinchiyadav.android-automount
+
+# start
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pinchiyadav.android-automount.plist
+
+# logs
+tail -f /tmp/android-automount.log
+```
