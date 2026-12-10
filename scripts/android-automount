@@ -22,7 +22,7 @@ GO_MTPFS="/opt/homebrew/bin/go-mtpfs"
 USB_TIMEOUT=20000
 POLL=5              # seconds between checks
 FAIL_BACKOFF=10     # extra delay after a failed mount attempt
-MOUNT_WAIT=10       # seconds to wait for a mount to come up
+MOUNT_WAIT=45       # seconds to wait for a mount to come up
 LOG="/tmp/android-automount.log"
 
 log() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
@@ -42,6 +42,20 @@ is_mounted() { mount | grep -q " on ${MOUNTPOINT} "; }
 # shell whose command line merely contains the path (pkill -f would kill it).
 daemon_running() { pgrep -f "^${GO_MTPFS} " >/dev/null 2>&1; }
 kill_daemon()    { pkill -f "^${GO_MTPFS} " 2>/dev/null; }
+
+# macOS's Image Capture PTP daemon claims PTP/MTP devices as soon as they
+# appear. While it holds the interface, libusb bulk transfers fail with
+# LIBUSB_ERROR_NOT_FOUND: the mount comes up but every access errors.
+# It is a launchd agent that cannot be booted out under SIP, so evict it
+# while go-mtpfs opens the session. (To make that permanent:
+# `launchctl disable gui/$(id -u)/com.apple.ptpcamerad`, then log out.)
+evict_ptpcamerad() {
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    killall -9 ptpcamerad >/dev/null 2>&1
+    sleep 0.3
+  done
+}
 
 force_unmount() {
   kill_daemon
@@ -68,13 +82,24 @@ while true; do
     else
       log "MTP device present, not mounted -> mounting"
       force_unmount
+      evict_ptpcamerad
       nohup "${GO_MTPFS}" -backend fskit -usb-timeout "${USB_TIMEOUT}" \
         -volname "${VOLNAME}" "${MOUNTPOINT}" >>"${LOG}" 2>&1 &
 
       mounted=0
+      # Wait for the daemon to either mount or exit -- not on a short clock.
+      # If the phone was left mid-transaction by an earlier attempt, go-mtpfs
+      # spends 20-30s in its USB reset: Configure() closes the old handle,
+      # which blocks for the full USB timeout before it reopens. Killing it
+      # part-way through that wedges the device for the next attempt, so a
+      # too-short deadline turns one slow mount into a permanent retry loop.
       for _ in {1..${MOUNT_WAIT}}; do
         sleep 1
-        is_mounted && { mounted=1; break; }
+        if is_mounted && daemon_running; then
+          mounted=1
+          break
+        fi
+        daemon_running || break # go-mtpfs exited: it gave up on its own
       done
 
       if (( mounted )); then

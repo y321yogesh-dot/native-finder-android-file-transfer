@@ -20,6 +20,21 @@ if [ ! -x /opt/homebrew/bin/go-mtpfs ]; then
   exit 1
 fi
 
+# macOS's Image Capture PTP daemon claims PTP/MTP devices the moment they
+# appear. While it holds the interface, libusb bulk transfers fail with
+# LIBUSB_ERROR_NOT_FOUND: go-mtpfs still mounts, but every read and write
+# on the volume errors out. It is a launchd agent that cannot be booted out
+# under SIP, so evict it for a few seconds while go-mtpfs opens the session.
+# (A full fix that survives reboots: `launchctl disable
+# gui/$(id -u)/com.apple.ptpcamerad` and log out and back in.)
+evict_ptpcamerad() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    killall -9 ptpcamerad >/dev/null 2>&1
+    sleep 0.3
+  done
+}
+
 if mount | grep -q " on ${MOUNTPOINT} "; then
   echo "already mounted at ${MOUNTPOINT}"
   [ "${1:-}" = "-b" ] && open "${MOUNTPOINT}"
@@ -32,9 +47,10 @@ if [ -d "${MOUNTPOINT}" ] && ! mount | grep -q " on ${MOUNTPOINT} "; then
 fi
 
 if [ "${1:-}" = "-b" ]; then
+  evict_ptpcamerad
   nohup /opt/homebrew/bin/go-mtpfs -backend fskit -usb-timeout "${USB_TIMEOUT}" \
     -volname "${VOLNAME}" "${MOUNTPOINT}" >/tmp/android-mount.log 2>&1 &
-  for _ in {1..20}; do
+  for _ in {1..45}; do
     sleep 1
     mount | grep -q " on ${MOUNTPOINT} " && break
   done
@@ -47,5 +63,6 @@ if [ "${1:-}" = "-b" ]; then
     exit 1
   fi
 else
+  evict_ptpcamerad
   exec /opt/homebrew/bin/go-mtpfs -backend fskit -usb-timeout "${USB_TIMEOUT}" -volname "${VOLNAME}" "${MOUNTPOINT}"
 fi

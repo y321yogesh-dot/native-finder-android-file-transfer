@@ -126,6 +126,13 @@ the third is an optimisation.
 
    Directory listings are byte‑identical to the per-file path (same names,
    sizes, modes and mtimes).
+
+   *Caveat: storage roots are excluded.* A storage root has no MTP handle —
+   it is represented by `0xFFFFFFFF` — and `GetObjectPropList` reads that
+   value as "every object in the storage", not "this folder". Batching them
+   therefore asks for the whole phone in one response, which on some devices
+   blows the USB timeout and kills the session. Storage roots (a dozen
+   entries) use the per-file path.
 4. **`mtp/mtp.go` + `main.go` — exit when the connection is lost.** A
    transport failure (`usb.Error`) or a protocol desync (`SyncError`) used
    to close the USB connection but leave the daemon running, still serving
@@ -134,7 +141,9 @@ the third is an optimisation.
    healthy mount. `go-mtpfs` now calls an `OnFatalError` callback, which the
    mount daemon uses to exit, so the watcher notices and remounts. Device
    errors (`RCError`, e.g. "no such object") are *not* fatal and behave as
-   before.
+   before. The callback runs *before* the connection is closed, because
+   closing a device that has already gone away blocks for the full USB
+   timeout — waiting for it delayed remounting by 21 s in practice.
 
 ## Gotchas
 
@@ -143,6 +152,23 @@ the third is an optimisation.
   retries. Locking an *already mounted* phone makes the volume look empty
   until you unlock. Enable **Developer options → Stay awake** to avoid this.
 - **One phone at a time.** The mount point is fixed at `/Volumes/Android`.
+- **`ptpcamerad` steals the device.** macOS's Image Capture daemon
+  (`com.apple.ptpcamerad`) claims PTP/MTP devices as soon as they appear.
+  While it holds the interface, libusb bulk transfers fail with
+  `LIBUSB_ERROR_NOT_FOUND`: `go-mtpfs` mounts successfully, but **every read
+  and write on the volume errors** — the mount looks alive and is dead. The
+  mount scripts evict it for a few seconds while the session opens. Under SIP
+  the agent cannot be booted out, so the durable fix is
+  `launchctl disable gui/$(id -u)/com.apple.ptpcamerad` followed by a log out
+  and back in. Symptom to recognise: `mtptest` fails at
+  `Configure (open session)` with `LIBUSB_ERROR_NOT_FOUND` even though
+  `ioreg` shows the phone and its MTP interface.
+- **Mount attempts take as long as they take.** If the phone was left
+  mid‑transaction by an earlier attempt, `go-mtpfs` spends 20–30 s in its USB
+  reset (`Configure` closes the old handle, which blocks for the full USB
+  timeout). The watcher therefore waits for the daemon to *exit* rather than
+  giving up on a 10 s clock — killing it part‑way through a reset wedges the
+  device and turns one slow mount into a permanent retry loop.
 - **Sleep/wake self‑heals.** While the machine sleeps the USB bus is reset
   and the phone re‑enumerates, which invalidates the daemon's libusb handle.
   The first I/O afterwards fails as a transport error, the daemon exits, and
