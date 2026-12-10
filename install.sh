@@ -25,8 +25,18 @@ mkdir -p "${HOME}/Library/LaunchAgents"
 install -m 644 "${REPO}/launchd/${AGENT}.plist" "${HOME}/Library/LaunchAgents/"
 
 echo "==> (re)loading watcher"
-launchctl bootout "gui/$(id -u)/${AGENT}" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/${AGENT}.plist"
+UID_NUM="$(id -u)"
+DOMAIN="gui/${UID_NUM}/${AGENT}"
+if launchctl print "${DOMAIN}" >/dev/null 2>&1; then
+	launchctl bootout "${DOMAIN}" 2>/dev/null || true
+	# Wait until launchd has actually dropped it, else bootstrap returns EIO.
+	for _ in {1..20}; do
+		launchctl print "${DOMAIN}" >/dev/null 2>&1 || break
+		sleep 0.5
+	done
+fi
+launchctl bootstrap "gui/${UID_NUM}" "${HOME}/Library/LaunchAgents/${AGENT}.plist" \
+	|| launchctl kickstart -k "${DOMAIN}"
 
 echo
 echo "Done. Plug in the phone, unlock it, choose 'File transfer'."

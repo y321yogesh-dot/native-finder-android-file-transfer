@@ -17,6 +17,7 @@ set -u
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 MOUNTPOINT="/Volumes/Android"
+VOLNAME="$(basename "${MOUNTPOINT}")"
 GO_MTPFS="/opt/homebrew/bin/go-mtpfs"
 USB_TIMEOUT=20000
 POLL=5              # seconds between checks
@@ -68,7 +69,7 @@ while true; do
       log "MTP device present, not mounted -> mounting"
       force_unmount
       nohup "${GO_MTPFS}" -backend fskit -usb-timeout "${USB_TIMEOUT}" \
-        "${MOUNTPOINT}" >>"${LOG}" 2>&1 &
+        -volname "${VOLNAME}" "${MOUNTPOINT}" >>"${LOG}" 2>&1 &
 
       mounted=0
       for _ in {1..${MOUNT_WAIT}}; do

@@ -5,6 +5,8 @@ using **macFUSE's FSKit backend** — no kernel extension, no Recovery Mode,
 no third‑party GUI app.
 
 - **Volume:** `/Volumes/Android` (a neutral name — not tied to any one phone)
+  The Finder name is set explicitly via the tool's `-volname` flag; without it
+  macFUSE labels the volume "macFUSE Volume".
 - **Read & write:** both work
 - **Visible in Finder:** yes
 

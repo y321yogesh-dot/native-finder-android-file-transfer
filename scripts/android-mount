@@ -12,6 +12,7 @@ set -u
 export PATH="/opt/homebrew/bin:$PATH"
 
 MOUNTPOINT="/Volumes/Android"
+VOLNAME="$(basename "${MOUNTPOINT}")"
 USB_TIMEOUT=20000
 
 if [ ! -x /opt/homebrew/bin/go-mtpfs ]; then
@@ -32,7 +33,7 @@ fi
 
 if [ "${1:-}" = "-b" ]; then
   nohup /opt/homebrew/bin/go-mtpfs -backend fskit -usb-timeout "${USB_TIMEOUT}" \
-    "${MOUNTPOINT}" >/tmp/android-mount.log 2>&1 &
+    -volname "${VOLNAME}" "${MOUNTPOINT}" >/tmp/android-mount.log 2>&1 &
   for _ in {1..20}; do
     sleep 1
     mount | grep -q " on ${MOUNTPOINT} " && break
@@ -46,5 +47,5 @@ if [ "${1:-}" = "-b" ]; then
     exit 1
   fi
 else
-  exec /opt/homebrew/bin/go-mtpfs -backend fskit -usb-timeout "${USB_TIMEOUT}" "${MOUNTPOINT}"
+  exec /opt/homebrew/bin/go-mtpfs -backend fskit -usb-timeout "${USB_TIMEOUT}" -volname "${VOLNAME}" "${MOUNTPOINT}"
 fi

@@ -30,6 +30,8 @@ func main() {
 	storageFilter := flag.String("storage", "", "regular expression to filter storage areas.")
 	android := flag.Bool("android", true, "use android extensions if available")
 	backend := flag.String("backend", "auto", "macOS mount backend: auto, fskit, or kernel")
+	volname := flag.String("volname", "Android",
+		"macOS Finder volume name (macFUSE defaults to \"macFUSE Volume\")")
 	flag.Parse()
 
 	if len(flag.Args()) != 1 {
@@ -79,6 +81,8 @@ func main() {
 			SingleThreaded: true,
 			AllowOther:     *other,
 			Debug:          debugs["fuse"] || debugs["fs"],
+			// Without this, macFUSE names the Finder volume "macFUSE Volume".
+			Options: []string{"volname=" + *volname},
 		},
 		UID:          uint32(syscall.Getuid()),
 		GID:          uint32(syscall.Getgid()),
