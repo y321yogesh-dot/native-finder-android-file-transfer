@@ -33,6 +33,8 @@ func main() {
 	usbTimeout := flag.Int("usb-timeout", 10000, "USB timeout in milliseconds")
 	debug := flag.Bool("debug", false, "print MTP request/response trace")
 	size := flag.Int("size", 64, "number of bytes to write")
+	propList := flag.Bool("proplist", false, "probe GetObjectPropList instead of running the write test")
+	folder := flag.String("folder", "Download", "folder to probe with -proplist")
 	flag.Parse()
 
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
@@ -70,6 +72,11 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf("     storage=%q free=%d\n", st.StorageDescription, st.FreeSpaceInBytes)
+
+	if *propList {
+		probePropList(dev, sid, *folder)
+		return
+	}
 
 	// --- 1. enumerate the root of the storage ---
 	var handles mtp.Uint32Array
@@ -161,6 +168,101 @@ func main() {
 
 	cleanup(dev, dirHandle, fileHandle)
 	fmt.Println("== done ==")
+}
+
+// probePropList measures GetObjectPropList on this device: which depth
+// value returns a folder's children, and how a batched fetch compares
+// with one GetObjectInfo per file.
+func probePropList(dev *mtp.Device, sid uint32, folder string) {
+	var handles mtp.Uint32Array
+	if err := step("GetObjectHandles(root)", func() error {
+		return dev.GetObjectHandles(sid, 0, noParent, &handles)
+	}); err != nil {
+		return
+	}
+
+	dirHandle := uint32(noParent)
+	for _, h := range handles.Values {
+		var info mtp.ObjectInfo
+		if err := dev.GetObjectInfo(h, &info); err != nil {
+			continue
+		}
+		if info.Filename == folder && info.ObjectFormat == mtp.OFC_Association {
+			dirHandle = h
+			fmt.Printf("     %q handle=0x%x\n", folder, h)
+			break
+		}
+	}
+	if dirHandle == noParent {
+		fmt.Printf("no folder %q at the storage root\n", folder)
+		return
+	}
+
+	var kids mtp.Uint32Array
+	if err := step("GetObjectHandles("+folder+")", func() error {
+		return dev.GetObjectHandles(sid, 0, dirHandle, &kids)
+	}); err != nil {
+		return
+	}
+	fmt.Printf("     %d objects directly inside\n", len(kids.Values))
+
+	start := time.Now()
+	got := 0
+	for _, h := range kids.Values {
+		var info mtp.ObjectInfo
+		if err := dev.GetObjectInfo(h, &info); err == nil {
+			got++
+		}
+	}
+	el := time.Since(start)
+	fmt.Printf("\n[baseline] %d x GetObjectInfo: %v (%.2f ms each)\n",
+		got, el.Round(time.Millisecond), float64(el.Milliseconds())/float64(max(got, 1)))
+
+	for _, depth := range []uint32{0, 1, 0xFFFFFFFF} {
+		for _, prop := range []uint32{0xFFFFFFFF, uint32(mtp.OPC_ObjectFileName), uint32(mtp.OPC_ObjectSize)} {
+			label := "all props"
+			switch prop {
+			case mtp.OPC_ObjectFileName:
+				label = "FileName"
+			case mtp.OPC_ObjectSize:
+				label = "ObjectSize"
+			}
+
+			var list mtp.ObjectPropList
+			start := time.Now()
+			err := dev.GetObjectPropList(dirHandle, 0, prop, depth, &list)
+			el := time.Since(start)
+			if err != nil {
+				fmt.Printf("[batch] depth=%-10d %-9s FAILED after %v: %v\n",
+					depth, label, el.Round(time.Millisecond), err)
+				continue
+			}
+			fmt.Printf("[batch] depth=%-10d %-9s %4d entries, %3d objects, %v\n",
+				depth, label, len(list), len(list.HandleSet()), el.Round(time.Millisecond))
+
+			if prop == 0xFFFFFFFF {
+				printed := 0
+				for _, e := range list {
+					if e.ObjectHandle != kids.Values[0] || printed >= 12 {
+						break
+					}
+					name := mtp.OPC_names[int(e.Property)]
+					fmt.Printf("        handle 0x%-6x %-28s %-5s %v\n",
+						e.ObjectHandle, name, mtp.DTC_names[int(e.DataType)],
+						shortValue(e.Value))
+					printed++
+				}
+			}
+		}
+	}
+}
+
+func shortValue(v any) string {
+	s := fmt.Sprint(v)
+	if len(s) > 48 {
+		s = s[:45] + "..."
+	}
+	return s
 }
 
 func cleanup(dev *mtp.Device, dirHandle, fileHandle uint32) {

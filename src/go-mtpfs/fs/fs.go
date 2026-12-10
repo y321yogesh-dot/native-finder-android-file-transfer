@@ -50,6 +50,10 @@ type deviceFS struct {
 	statMu    sync.Mutex
 	statCache map[uint32]mtp.StorageInfo
 
+	// Set once the device has shown it cannot answer batched property
+	// requests, so every later directory does not retry them.
+	propListUnsupported bool
+
 	options *DeviceFsOptions
 }
 
@@ -76,6 +80,34 @@ func (d *deviceFS) cachedStorageInfo(sid uint32) (mtp.StorageInfo, error) {
 	d.statCache[sid] = info
 	d.statMu.Unlock()
 	return info, nil
+}
+
+// objectProps fetches one property for the children of handle in a single
+// MTP transaction, keyed by object handle. It reports false when the
+// device does not support batched property lists, which makes the caller
+// fall back to one GetObjectInfo per object.
+func (d *deviceFS) objectProps(handle, prop uint32) (map[uint32]any, bool) {
+	if d.propListUnsupported {
+		return nil, false
+	}
+
+	var list mtp.ObjectPropList
+	if err := d.dev.GetObjectPropList(handle, 0, prop, 1, &list); err != nil {
+		log.Printf("GetObjectPropList(0x%x) unsupported, using per-file lookups: %v",
+			prop, err)
+		d.propListUnsupported = true
+		return nil, false
+	}
+
+	m := make(map[uint32]any, len(list))
+	for _, e := range list {
+		if e.ObjectHandle == handle {
+			// depth 1 includes the directory itself.
+			continue
+		}
+		m[e.ObjectHandle] = e.Value
+	}
+	return m, true
 }
 
 // DeviceFs is a simple filesystem interface to an MTP device. It must
@@ -392,10 +424,20 @@ func (n *folderNode) fetch(ctx context.Context) bool {
 		log.Printf("GetObjectHandles failed: %v", err)
 		return false
 	}
+	if len(handles.Values) == 0 {
+		n.fetched = true
+		return true
+	}
 
 	infos := map[uint32]*mtp.ObjectInfo{}
 	sizes := map[uint32]int64{}
-	for _, handle := range handles.Values {
+
+	// One batched property request per property costs a couple of round
+	// trips per directory instead of one per file, which is what made
+	// large directories (and Finder's "calculate folder size") crawl.
+	// Handles the device did not answer for fall through to the
+	// per-object path below.
+	for _, handle := range n.fetchProps(handles.Values, infos, sizes) {
 		obj := mtp.ObjectInfo{}
 		if err := n.fs.dev.GetObjectInfo(handle, &obj); err != nil {
 			log.Printf("GetObjectInfo for handle %d failed: %v", handle, err)
@@ -444,6 +486,111 @@ func (n *folderNode) fetch(ctx context.Context) bool {
 	}
 	n.fetched = true
 	return true
+}
+
+// fetchProps fills infos and sizes for as many of handles as it can with
+// batched GetObjectPropList calls, and returns the handles it could not
+// resolve (unsupported operation, missing properties, or an empty name,
+// which the caller handles itself).
+func (n *folderNode) fetchProps(handles []uint32, infos map[uint32]*mtp.ObjectInfo, sizes map[uint32]int64) []uint32 {
+	names, ok := n.fs.objectProps(n.Handle(), mtp.OPC_ObjectFileName)
+	if !ok {
+		return handles
+	}
+	// Formats and sizes are always sent together with names by MTP
+	// implementations, so a missing name already implies a fallback.
+	formats, _ := n.fs.objectProps(n.Handle(), mtp.OPC_ObjectFormat)
+	sizesRaw, haveSizes := n.fs.objectProps(n.Handle(), mtp.OPC_ObjectSize)
+	dates, _ := n.fs.objectProps(n.Handle(), mtp.OPC_DateModified)
+
+	var missing []uint32
+	for _, h := range handles {
+		name, ok := names[h].(string)
+		if !ok {
+			missing = append(missing, h)
+			continue
+		}
+		if name == "" {
+			log.Printf("ignoring handle 0x%x with empty name in dir 0x%x",
+				h, n.Handle())
+			continue
+		}
+
+		format, _ := propUint32(formats[h])
+		obj := mtp.ObjectInfo{
+			StorageID:    n.StorageID(),
+			ParentObject: n.Handle(),
+			Filename:     name,
+			ObjectFormat: uint16(format),
+			// Force newFile to use the size gathered from the batch:
+			// 0xFFFFFFFF means "not in ObjectInfo".
+			CompressedSize:   0xFFFFFFFF,
+			ModificationDate: mtp.ParseDateTime(propString(dates[h])),
+		}
+
+		if uint16(format) != mtp.OFC_Association {
+			sz, ok := propUint64(sizesRaw[h])
+			if !haveSizes || !ok {
+				// Keep the size honest: let the caller ask for
+				// this object on its own.
+				missing = append(missing, h)
+				continue
+			}
+			sizes[h] = int64(sz)
+		}
+
+		infos[h] = &obj
+	}
+	return missing
+}
+
+func propString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func propUint32(v any) (uint32, bool) {
+	switch x := v.(type) {
+	case uint8:
+		return uint32(x), true
+	case uint16:
+		return uint32(x), true
+	case uint32:
+		return x, true
+	case uint64:
+		return uint32(x), true
+	case int8:
+		return uint32(x), true
+	case int16:
+		return uint32(x), true
+	case int32:
+		return uint32(x), true
+	case int64:
+		return uint32(x), true
+	}
+	return 0, false
+}
+
+func propUint64(v any) (uint64, bool) {
+	switch x := v.(type) {
+	case uint8:
+		return uint64(x), true
+	case uint16:
+		return uint64(x), true
+	case uint32:
+		return uint64(x), true
+	case uint64:
+		return x, true
+	case int8:
+		return uint64(x), true
+	case int16:
+		return uint64(x), true
+	case int32:
+		return uint64(x), true
+	case int64:
+		return uint64(x), true
+	}
+	return 0, false
 }
 
 var _ = (fs.NodeReaddirer)((*folderNode)(nil))

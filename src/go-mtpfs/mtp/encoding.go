@@ -201,6 +201,26 @@ func encodeTime(w io.Writer, f reflect.Value) error {
 	return err
 }
 
+// ParseDateTime parses the date string MTP returns for a property. An
+// unparseable or empty value yields the zero time, so callers can show a
+// usable listing even when the device sends odd dates.
+func ParseDateTime(s string) time.Time {
+	if s == "" {
+		return time.Time{}
+	}
+	// Samsung has trailing dots, Jolla Sailfish a trailing "Z".
+	s = strings.TrimRight(s, ".")
+	s = strings.TrimRight(s, "Z")
+
+	t, err := time.Parse(timeFormat, s)
+	if err != nil {
+		if t, err = time.Parse(timeFormatNumTZ, s); err != nil {
+			return time.Time{}
+		}
+	}
+	return t
+}
+
 func decodeTime(r io.Reader, f reflect.Value) error {
 	s, err := decodeStr(r)
 	if err != nil {

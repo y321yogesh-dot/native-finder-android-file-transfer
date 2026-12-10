@@ -65,6 +65,7 @@ Diagnostic (talks MTP directly, bypassing Finder):
 
 ```sh
 mtptest -debug              # create / write / read-back test over MTP
+mtptest -proplist           # compare GetObjectPropList against per-file info
 ```
 
 ## Layout
@@ -80,7 +81,8 @@ mtptest -debug              # create / write / read-back test over MTP
 
 ## Local fixes carried in the fork
 
-Both are upstream bugs in `hanwen/go-mtpfs` (base commit `90e1693`):
+The first two are upstream bugs in `hanwen/go-mtpfs` (base commit `90e1693`);
+the third is an optimisation.
 
 1. **`mtp/mtp.go` — write fix (the important one).** `bulkWrite` ended every
    data send with a zero‑length USB transfer whenever the payload fit in the
@@ -91,6 +93,22 @@ Both are upstream bugs in `hanwen/go-mtpfs` (base commit `90e1693`):
    boundary.
 2. **`mtp/select.go` — crash guard.** `FindDevices` indexed an empty device
    list (`DeviceList.Done`), panicking when no phone was attached.
+3. **`fs/fs.go` — batched directory listings.** Upstream read a directory by
+   calling `GetObjectInfo` once per file (~2.5–4 ms each over USB). It now
+   issues one `GetObjectPropList` (0x9805) per property for the whole
+   directory — 4 USB round trips instead of one per file — in
+   `mtp/proplist.go`. Devices without the operation (most cameras) fall back
+   to the old per-file path automatically.
+
+   Measured on a POCO M5 (1627‑file folder / 2805‑file tree):
+
+   | | before | after |
+   |---|---|---|
+   | open a 1627-file folder | 19.7 s | 1.3 s |
+   | recursive walk of 2805 files | 15.1 s | 2.1 s |
+
+   Directory listings are byte‑identical to the per-file path (same names,
+   sizes, modes and mtimes).
 
 ## Gotchas
 
@@ -103,6 +121,11 @@ Both are upstream bugs in `hanwen/go-mtpfs` (base commit `90e1693`):
   the FSKit extension approval — re-approve it, see `notes/macfuse-fskit.md`.
 - **Eject before unplugging.** MTP has no journaling; yanking mid‑write can
   truncate a file.
+- **Finder's "folder size" is still a full walk.** Batch listing cut the MTP
+  cost by an order of magnitude, but Finder's *Get Info → Size* still has to
+  `stat` every file, and macOS revalidates through FSKit each time (raising
+  the attribute TTL from 1 s had no measurable effect, so it is left at 1 s).
+  Huge trees are therefore still linear — just ~7× faster than before.
 
 ## Managing the watcher
 

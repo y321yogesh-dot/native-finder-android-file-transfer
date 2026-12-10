@@ -156,6 +156,18 @@ func (d *Device) GetObjectHandles(storageID, objFormatCode, parent uint32, info 
 	return d.GetData(&req, info)
 }
 
+// GetObjectPropList fetches object properties in bulk. It returns values
+// for handle and, depending on depth, its descendants: depth 0 selects
+// handle alone, depth N the N levels below it, and 0xFFFFFFFF the whole
+// subtree. property selects a single property code, or 0xFFFFFFFF for
+// every property the device holds for each object.
+func (d *Device) GetObjectPropList(handle uint32, format, property, depth uint32, info *ObjectPropList) error {
+	var req Container
+	req.Code = OC_MTP_GetObjPropList
+	req.Param = []uint32{handle, format, property, 0, depth}
+	return d.GetData(&req, info)
+}
+
 func (d *Device) GetObjectInfo(handle uint32, info *ObjectInfo) error {
 	var req Container
 	req.Code = OC_GetObjectInfo
