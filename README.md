@@ -42,6 +42,23 @@ Prerequisites (Homebrew): `go`, `libusb`, and the **macFUSE** cask
 **System Settings → General → Login Items & Extensions → File System
 Extensions**. See `notes/macfuse-fskit.md` if the toggles are greyed out.
 
+### Tested against
+
+Everything below was built and measured on this exact combination. Treat it
+as the known-good baseline: a newer version is not necessarily broken, but
+it is untested, and macFUSE/macOS updates are what reset the FSKit
+extension approval.
+
+| Component | Version |
+|---|---|
+| macOS | 27.2.1 (build 26B131), arm64 |
+| macFUSE | 5.5.0 (FSKit backend, no kernel extension) |
+| Go | 1.27.4 darwin/arm64 |
+| libusb (Homebrew) | 1.0.30 |
+| go-fuse | v3.0.0-rc1 source, vendored + patched (no VCS metadata kept) |
+| go-mtpfs | upstream `90e1693` + the fixes below |
+| Phone | POCO M5 (`Internal shared storage`); writes also verified on a CPH2793 |
+
 ```sh
 ./install.sh
 ```
