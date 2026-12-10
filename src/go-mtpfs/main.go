@@ -52,6 +52,18 @@ func main() {
 	dev.DataDebug = debugs["data"]
 	dev.USBDebug = debugs["usb"]
 	dev.Timeout = *usbTimeout
+	// A USB error means the connection is gone for good: the phone was
+	// unplugged, or the bus was reset and the device re-enumerated (what
+	// happens to a laptop waking from sleep). The connection is already
+	// closed at that point, so serving on would present a mounted volume
+	// where every operation fails -- and nothing, not the Finder nor the
+	// watcher, can tell that apart from a healthy mount. Exit instead: the
+	// automount watcher sees the daemon go away, unmounts the stale volume
+	// and mounts afresh.
+	dev.OnFatalError = func(err error) {
+		log.Printf("USB connection lost (%v); exiting for the watcher to remount", err)
+		os.Exit(1)
+	}
 	if err = dev.Configure(); err != nil {
 		log.Fatalf("Configure failed: %v", err)
 	}

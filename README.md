@@ -126,6 +126,15 @@ the third is an optimisation.
 
    Directory listings are byte‑identical to the per-file path (same names,
    sizes, modes and mtimes).
+4. **`mtp/mtp.go` + `main.go` — exit when the connection is lost.** A
+   transport failure (`usb.Error`) or a protocol desync (`SyncError`) used
+   to close the USB connection but leave the daemon running, still serving
+   the mount. The result was a volume in Finder where every operation failed
+   and nothing — not Finder, not the watcher — could tell it apart from a
+   healthy mount. `go-mtpfs` now calls an `OnFatalError` callback, which the
+   mount daemon uses to exit, so the watcher notices and remounts. Device
+   errors (`RCError`, e.g. "no such object") are *not* fatal and behave as
+   before.
 
 ## Gotchas
 
@@ -134,6 +143,12 @@ the third is an optimisation.
   retries. Locking an *already mounted* phone makes the volume look empty
   until you unlock. Enable **Developer options → Stay awake** to avoid this.
 - **One phone at a time.** The mount point is fixed at `/Volumes/Android`.
+- **Sleep/wake self‑heals.** While the machine sleeps the USB bus is reset
+  and the phone re‑enumerates, which invalidates the daemon's libusb handle.
+  The first I/O afterwards fails as a transport error, the daemon exits, and
+  the watcher unmounts the stale volume and mounts again — normally within
+  ~15 s of waking. (Before fix 4 above this left a dead volume that looked
+  mounted and failed every read.)
 - **macFUSE upgrades.** A macFUSE upgrade (or a major macOS update) can reset
   the FSKit extension approval — re-approve it, see `notes/macfuse-fskit.md`.
 - **Eject before unplugging.** MTP has no journaling; yanking mid‑write can
