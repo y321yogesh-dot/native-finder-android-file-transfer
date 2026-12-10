@@ -493,6 +493,17 @@ func (n *folderNode) fetch(ctx context.Context) bool {
 // resolve (unsupported operation, missing properties, or an empty name,
 // which the caller handles itself).
 func (n *folderNode) fetchProps(handles []uint32, infos map[uint32]*mtp.ObjectInfo, sizes map[uint32]int64) []uint32 {
+	// A storage root has no MTP handle of its own; it is represented by
+	// NOPARENT_ID (0xFFFFFFFF). GetObjectPropList reads that value as
+	// "every object in the storage", not "this folder", so asking it for
+	// the root's properties means transferring the whole storage -- on
+	// some phones enough to blow the USB timeout and kill the session.
+	// Storage roots have only a handful of children, so use the per-object
+	// path for them.
+	if n.Handle() == NOPARENT_ID {
+		return handles
+	}
+
 	names, ok := n.fs.objectProps(n.Handle(), mtp.OPC_ObjectFileName)
 	if !ok {
 		return handles
