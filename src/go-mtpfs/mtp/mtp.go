@@ -41,12 +41,12 @@ type Device struct {
 	// Print data as it passes over the USB connection.
 	DataDebug bool
 
-	// OnFatalError, when set, is called after a transaction fails in a way
-	// that invalidates the USB connection (the phone was unplugged, or
-	// re-enumerated after the machine slept). The connection is already
-	// closed when it runs, so a mount daemon that carries on would answer
-	// every request with an error while still looking alive from the
-	// outside. Exiting instead lets a supervisor detect it and remount.
+	// OnFatalError, when set, is called when a transaction fails in a way
+	// that makes the USB connection unusable (the phone was unplugged, or
+	// re-enumerated after the machine slept). It runs before the connection
+	// is torn down, because closing a device that is already gone blocks
+	// for the USB timeout, and a mount daemon should not sit out that
+	// delay: on exit it can leave the connection to the OS.
 	OnFatalError func(error)
 
 	// If set, send header in separate write.
@@ -312,10 +312,14 @@ func (d *Device) RunTransaction(req *Container, rep *Container,
 		_, ok1 := err.(usb.Error)
 		if ok1 || ok2 {
 			log.Printf("fatal error %v; closing connection.", err)
-			d.Close()
+			// Notify before Close: closing a device that has gone away
+			// blocks until the USB timeout expires (20s here), and a
+			// daemon that exits from this callback must not sit out that
+			// wait before the mount can be rebuilt.
 			if d.OnFatalError != nil {
 				d.OnFatalError(err)
 			}
+			d.Close()
 		}
 		return err
 	}
