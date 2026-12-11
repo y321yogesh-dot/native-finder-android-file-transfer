@@ -77,9 +77,11 @@ install_macfuse() {
 install_binaries() {
 	if (( ! FORCE_PREBUILT )) && command -v go >/dev/null 2>&1 && [ -d "${REPO}/src/go-mtpfs" ]; then
 		echo "==> building go-mtpfs + mtptest from source"
+		# -mod=vendor: deps are vendored under src/go-mtpfs/vendor, so the
+		# build needs no network and no module cache.
 		( cd "${REPO}/src/go-mtpfs" \
-			&& go build -o "${BIN}/go-mtpfs" . \
-			&& go build -o "${BIN}/mtptest" ./mtptest )
+			&& go build -mod=vendor -o "${BIN}/go-mtpfs" . \
+			&& go build -mod=vendor -o "${BIN}/mtptest" ./mtptest )
 	else
 		echo "==> installing prebuilt binaries from vendor/bin"
 		install -m 755 "${REPO}/vendor/bin/go-mtpfs" "${BIN}/go-mtpfs"

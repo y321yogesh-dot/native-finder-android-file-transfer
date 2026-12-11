@@ -47,8 +47,9 @@ building first:
 What it does, and what it needs:
 
 - **Binaries.** Builds `go-mtpfs` from `src/go-mtpfs` when a Go toolchain is
-  present; otherwise installs the prebuilt binaries from `vendor/bin`. Either
-  way they land in `/opt/homebrew/bin`.
+  present — the dependencies are vendored (`src/go-mtpfs/vendor`), so the build
+  needs **no network** — otherwise it installs the prebuilt binaries from
+  `vendor/bin`. Either way they land in `/opt/homebrew/bin`.
 - **libusb.** Uses the system copy if present, else installs the bundled
   `vendor/lib/libusb-1.0.0.dylib` into `/opt/homebrew/lib`.
 - **macFUSE 5.5.0.** Installs it from the bundled `vendor/macfuse/*.dmg` if it
@@ -56,6 +57,15 @@ What it does, and what it needs:
   approved in **System Settings → General → Login Items & Extensions → File
   System Extensions** and the Mac rebooted. See `notes/macfuse-fskit.md` if the
   toggles are greyed out.
+
+  **macOS 26/27 install gate.** Writing to `/Library/Filesystems` now requires
+  the *System Files* permission (`kTCCServiceSystemPolicySysAdminFiles`), which
+  a headless install cannot be shown: `sudo installer` fails with *Operation
+  not permitted* and leaves `macfuse.fs` absent. macFUSE must therefore be
+  installed from the **GUI Installer**, which can present the prompt — so
+  `install.sh` opens `Installer.app` (or run it from Terminal.app). Approve any
+  *Installer wants to modify files managed by macOS* dialog. See
+  `notes/macfuse-fskit.md`.
 - **Watcher.** Installs the auto‑mount watcher. By default it is the
   **event‑driven** watcher: launchd starts `android-mtp-watch` only when the
   phone's MTP interface appears, so **nothing of ours runs while the phone is
@@ -288,3 +298,15 @@ With the default **event** watcher, `launchctl list` and `pgrep` show **nothing*
 of ours while the phone is absent — that is expected, not a failure. The job
 only exists between the phone appearing and disappearing. Re‑installing with a
 different mode is just `./install.sh --watcher=poll` (or `--no-watcher`).
+
+## Licence
+
+The project's own code (scripts, `install.sh`/`uninstall.sh`,
+`src/android-mtp-watch.c`, the launchd plists, docs) is under the **BSD
+3‑Clause** license in `LICENSE`.
+
+Bundled third‑party components keep their own licenses, included alongside
+them: **go‑mtpfs** and **go‑fuse** (both New BSD — `src/go-mtpfs/LICENSE`,
+`third_party/go-fuse/LICENSE`), the Go module dependencies under
+`src/go-mtpfs/vendor/`, **libusb** (LGPL‑2.1, `vendor/lib/`) and **macFUSE**
+(see the license inside `vendor/macfuse/`).

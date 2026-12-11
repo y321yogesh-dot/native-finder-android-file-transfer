@@ -42,6 +42,31 @@ A macFUSE upgrade or an OS update can reset the extension approval. Symptoms:
 Re-check the System Settings toggle first; if it's greyed out, repeat the
 plist edit above.
 
+## Installing macFUSE on macOS 26/27 (the System Files gate)
+
+On macOS 26/27 the macFUSE *package* itself cannot be installed headlessly.
+Writing to `/Library/Filesystems` now requires the System Files permission
+(`kTCCServiceSystemPolicySysAdminFiles`), and a process with no GUI (a
+background `sudo installer`, or an AppleScript `do shell script`) has nowhere
+to show that prompt — macOS just denies it:
+
+```
+shove: System Policy: deny(1) file-write-create /Library/Filesystems/macfuse.fs
+installer: Error ... NSPOSIXErrorDomain Code=1 "Operation not permitted"
+```
+
+(`/Library/Filesystems` also carries the `sunlnk` flag, but the TCC requirement
+is the real blocker.) The fix is simply to install from a **GUI context**,
+which can present the prompt:
+
+- Run `open "/Volumes/macFUSE/Install macFUSE.pkg"` and click through the
+  Installer (**Continue → Agree → Install**, admin password, and **Allow** any
+  *App Management / System Files* dialog). `install.sh` does this for you.
+- Or, from **Terminal.app** (a GUI app, so it can prompt):
+  `sudo installer -pkg "/Volumes/macFUSE/Install macFUSE.pkg" -target /`
+
+Then approve the extension (above) and reboot.
+
 ## Why the patched go-fuse
 
 `third_party/go-fuse` carries a one‑line change in

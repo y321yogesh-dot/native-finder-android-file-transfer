@@ -1,0 +1,29 @@
+# github.com/ebitengine/purego v0.10.0
+## explicit; go 1.18
+github.com/ebitengine/purego
+github.com/ebitengine/purego/internal/cgo
+github.com/ebitengine/purego/internal/fakecgo
+github.com/ebitengine/purego/internal/strings
+github.com/ebitengine/purego/internal/xreflect
+# github.com/hanwen/go-fuse/v3 v3.0.0-rc1 => ../../third_party/go-fuse
+## explicit; go 1.25.0
+github.com/hanwen/go-fuse/v3/fs
+github.com/hanwen/go-fuse/v3/fskit
+github.com/hanwen/go-fuse/v3/fuse
+github.com/hanwen/go-fuse/v3/internal
+github.com/hanwen/go-fuse/v3/internal/fallocate
+github.com/hanwen/go-fuse/v3/internal/ioctl
+github.com/hanwen/go-fuse/v3/internal/iov
+github.com/hanwen/go-fuse/v3/internal/openat
+github.com/hanwen/go-fuse/v3/internal/renameat
+github.com/hanwen/go-fuse/v3/internal/utimens
+github.com/hanwen/go-fuse/v3/internal/xattr
+github.com/hanwen/go-fuse/v3/splice
+# github.com/hanwen/usb v0.0.0-20141217151552-69aee4530ac7
+## explicit
+github.com/hanwen/usb
+# golang.org/x/sys v0.45.0
+## explicit; go 1.25.0
+golang.org/x/sys/unix
+golang.org/x/sys/windows
+# github.com/hanwen/go-fuse/v3 => ../../third_party/go-fuse
