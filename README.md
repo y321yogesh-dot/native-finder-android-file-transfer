@@ -124,6 +124,13 @@ returns only once the phone is gone, leaving launchd idle. Implementation:
 `src/android-mtp-watch.c`; it delegates mounting to `android-automount
 --supervise`.
 
+That launch event fires on *appearance* only — launchd does **not** deliver a
+removal event — and `go-mtpfs` does not itself notice an unplug while the volume
+sits idle (it only errors on the next access). So the `--supervise` supervisor
+checks for the device disappearing while it is mounted, and takes the stale
+mount down. That check runs only while a phone is mounted; with none attached
+the job is not running at all, so the idle footprint is still zero.
+
 ## Layout
 
 | Path | What |

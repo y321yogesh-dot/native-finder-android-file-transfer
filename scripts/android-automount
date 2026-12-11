@@ -75,11 +75,19 @@ force_unmount() {
 trap 'kill_daemon; umount -f "${MOUNTPOINT}" 2>/dev/null' EXIT TERM INT HUP
 
 # --supervise: single-shot mode for the event watcher (android-mtp-watch).
-# Mount once, then block until the mount daemon exits (unplug, a USB reset
-# after sleep/wake, or an eject), clean up, and return. android-mtp-watch
-# keeps the launchd event stream consumed for as long as this runs, so the
-# job must not return while the phone is still attached -- it returns with
-# status 1 in that case, and the caller waits for the next event.
+# Mount once, then block until the mount goes away (unplug, a USB reset after
+# sleep/wake, or an eject), clean up, and return. android-mtp-watch keeps the
+# launchd event stream consumed for as long as this runs, so the job must not
+# return while the phone is still attached -- it returns with status 1 in that
+# case, and the caller waits for the next event.
+#
+# launchd's com.apple.iokit.matching stream only fires on *appearance*, not on
+# removal, and go-mtpfs does not notice a USB disconnect while the volume sits
+# idle (it only fails on the next access). So a bare wait(1) on the daemon
+# would leave a stale mount up forever after an unplug. We therefore also check
+# for the device disappearing. That check runs only while a phone is mounted;
+# with none attached the job is not running at all, so the idle footprint
+# (the whole point of the event watcher) is still zero.
 supervise() {
 	local pid
 
@@ -92,7 +100,7 @@ supervise() {
 		# Already up (e.g. a manual mount). Supervise it without disturbing
 		# it; this path is rare, so a slow poll here is fine.
 		log "supervise: already mounted, watching"
-		while daemon_running; do sleep 5; done
+		while daemon_running && mtp_present; do sleep "${POLL}"; done
 		force_unmount
 		return 0
 	fi
@@ -117,11 +125,20 @@ supervise() {
 	fi
 
 	log "supervise: mounted OK at ${MOUNTPOINT}"
-	# Block until the daemon exits -- no polling; wait(1) sleeps on the child.
-	wait "${pid}" 2>/dev/null
+	# Block until the mount goes away. We cannot simply wait(1) on the
+	# daemon: on an unplug go-mtpfs stays alive (see the note above), so we
+	# watch for the device disappearing as well. This poll runs only while a
+	# phone is mounted -- never when idle.
+	while daemon_running; do
+		sleep "${POLL}"
+		if ! mtp_present; then
+			log "supervise: device gone -> unmounting"
+			break
+		fi
+	done
 
-	log "supervise: daemon exited, cleaning up"
 	force_unmount
+	log "supervise: cleaned up"
 	return 0
 }
 
