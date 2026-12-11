@@ -6,8 +6,11 @@
 #
 # Uses macFUSE's FSKit backend: no kernel extension, no reboot, no Recovery.
 #
-# Note: Android hides its storage while the phone is locked. Keep the phone
-# unlocked (or enable Developer options -> Stay awake) while transferring.
+# Note: Android brings MTP storage up a few seconds after the USB mode
+# settles, and keeps shared storage in credential-encrypted storage, which is
+# unavailable until the phone has been unlocked once since it last booted.
+# That first attempt may therefore report no storage; retrying works. The
+# screen may be locked again afterwards.
 set -u
 export PATH="/opt/homebrew/bin:$PATH"
 

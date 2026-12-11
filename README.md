@@ -147,10 +147,22 @@ the third is an optimisation.
 
 ## Gotchas
 
-- **Locked phone = hidden storage.** Android withholds MTP storage while the
-  phone is locked; the mount then fails (the tool says so) and the watcher
-  retries. Locking an *already mounted* phone makes the volume look empty
-  until you unlock. Enable **Developer options → Stay awake** to avoid this.
+- **"No storage areas" is transient on plug‑in, not a lock setting.** The
+  first mount attempt after the phone appears can fail with *the phone reports
+  no storage areas*, and the following attempt ~15 s later succeeds with
+  nothing done in between — both occurrences in this repo's log behaved that
+  way. Android brings MTP storage up asynchronously while the USB mode
+  settles, so the watcher's retry is the fix, and it is not worth touching
+  the phone.
+
+  The one genuine rule about unlocking: shared storage lives in
+  credential‑encrypted storage, so a phone that has **not been unlocked once
+  since it last booted** reports nothing at all. After that first unlock the
+  screen may be locked — reads and writes keep working.
+  *Verified*: with the phone locked, the mounted volume lists, `stat`s and
+  writes normally. So a reboot costs one unlock; everyday screen locking
+  costs nothing, and **Developer options → Stay awake** is not needed for
+  MTP.
 - **One phone at a time.** The mount point is fixed at `/Volumes/Android`.
 - **`ptpcamerad` steals the device.** macOS's Image Capture daemon
   (`com.apple.ptpcamerad`) claims PTP/MTP devices as soon as they appear.

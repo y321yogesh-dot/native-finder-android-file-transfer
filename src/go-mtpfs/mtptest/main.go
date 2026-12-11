@@ -63,7 +63,8 @@ func main() {
 		os.Exit(1)
 	}
 	if len(sids.Values) == 0 {
-		log.Fatalf("no storage areas reported -- unlock the phone")
+		log.Fatalf("no storage areas reported -- usually transient, retry;\n" +
+			"if it persists the phone has not been unlocked since it booted")
 	}
 	sid := sids.Values[0]
 

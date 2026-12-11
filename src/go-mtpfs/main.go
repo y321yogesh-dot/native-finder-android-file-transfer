@@ -74,8 +74,12 @@ func main() {
 	}
 	if len(sids) == 0 {
 		log.Fatalf("the phone reports no storage areas.\n" +
-			"Android hides MTP storage while the screen is locked: unlock the phone,\n" +
-			"confirm \"File transfer\" in the USB notification, then run this again.")
+			"This is usually transient: Android brings MTP storage up a few\n" +
+			"seconds after the USB mode settles, so retrying normally works (the\n" +
+			"automount watcher does exactly that). If it persists, the phone has\n" +
+			"not been unlocked since it last booted -- shared storage is in\n" +
+			"credential-encrypted storage, which stays unavailable until then.\n" +
+			"Also confirm \"File transfer\" is chosen in the USB notification.")
 	}
 
 	opts := fs.DeviceFsOptions{

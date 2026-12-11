@@ -10,9 +10,12 @@
 # subclass 1, protocol 1 = MTP), read from ioreg without opening the device.
 #
 # A successful mount is itself proof that the phone is exposing storage:
-# go-mtpfs exits before mounting if the phone reports no storage areas
-# (which is what happens while the phone is locked). So there is no need to
-# second-guess it by listing the volume.
+# go-mtpfs exits before mounting if the phone reports no storage areas. That
+# happens transiently on the first attempt after the phone appears (Android
+# brings MTP storage up asynchronously), and permanently until the phone has
+# been unlocked once since it last booted (shared storage is
+# credential-encrypted). Locking the screen again afterwards does not hide it.
+# So there is no need to second-guess the mount by listing the volume.
 set -u
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -105,9 +108,11 @@ while true; do
       if (( mounted )); then
         log "mounted OK at ${MOUNTPOINT}"
       else
-        # Phone locked or still in charging mode: go-mtpfs refused to mount.
-        # Back off a little so we don't hammer the device, then retry.
-        log "mount not up yet (phone locked / not File transfer) -> retry"
+        # go-mtpfs gave up: no storage areas yet (the phone is still
+        # bringing MTP up, or has not been unlocked since it booted), the USB
+        # mode is not File transfer, or the device is held elsewhere.
+        # Back off a little so we don't hammer the phone, then retry.
+        log "mount not up yet (no storage yet / not File transfer) -> retry"
         kill_daemon
         delay="${FAIL_BACKOFF}"
       fi
