@@ -16,14 +16,14 @@ The phone shows up as an ordinary Finder volume, next to the Mac's own disks:
 
 ![The phone mounted as an "Android" volume in the Finder sidebar](docs/screenshots/finder-android-volume.png)
 
+Photo thumbnails render like any local folder:
+
+![Photo thumbnails in the phone's Camera folder](docs/screenshots/camera-photos.png)
+
 Real MTP content with real metadata — Finder's *Get Info* reports true folder
 sizes and item counts:
 
 ![Browsing the phone's internal shared storage; Get Info shows the DCIM folder as 5.33 GB / 396 items](docs/screenshots/internal-storage.png)
-
-Photo thumbnails render like any local folder:
-
-![Photo thumbnails in the phone's Camera folder](docs/screenshots/camera-photos.png)
 
 ## Why this exists
 
