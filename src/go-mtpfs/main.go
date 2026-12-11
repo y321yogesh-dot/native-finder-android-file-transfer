@@ -6,9 +6,11 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,7 +21,12 @@ import (
 	"github.com/hanwen/go-mtpfs/mtp"
 )
 
+// version is stamped at build time with
+// -ldflags "-X main.version=$(git describe ...)".
+var version = "dev"
+
 func main() {
+	showVersion := flag.Bool("version", false, "print version and exit")
 	debug := flag.String("debug", "", "comma-separated list of debugging options: usb, data, mtp, fuse")
 	usbTimeout := flag.Int("usb-timeout", 5000, "timeout in milliseconds")
 	vfat := flag.Bool("vfat", true, "assume removable RAM media uses VFAT, and rewrite names.")
@@ -33,6 +40,11 @@ func main() {
 	volname := flag.String("volname", "Android",
 		"macOS Finder volume name (macFUSE defaults to \"macFUSE Volume\")")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("go-mtpfs %s\n", version)
+		return
+	}
 
 	if len(flag.Args()) != 1 {
 		log.Fatalf("Usage: %s [options] MOUNT-POINT\n", os.Args[0])
@@ -52,18 +64,6 @@ func main() {
 	dev.DataDebug = debugs["data"]
 	dev.USBDebug = debugs["usb"]
 	dev.Timeout = *usbTimeout
-	// A USB error means the connection is gone for good: the phone was
-	// unplugged, or the bus was reset and the device re-enumerated (what
-	// happens to a laptop waking from sleep). The connection is already
-	// closed at that point, so serving on would present a mounted volume
-	// where every operation fails -- and nothing, not the Finder nor the
-	// watcher, can tell that apart from a healthy mount. Exit instead: the
-	// automount watcher sees the daemon go away, unmounts the stale volume
-	// and mounts afresh.
-	dev.OnFatalError = func(err error) {
-		log.Printf("USB connection lost (%v); exiting for the watcher to remount", err)
-		os.Exit(1)
-	}
 	if err = dev.Configure(); err != nil {
 		log.Fatalf("Configure failed: %v", err)
 	}
@@ -89,6 +89,27 @@ func main() {
 	root, err := fs.NewDeviceFSRoot(dev, sids, opts)
 	if err != nil {
 		log.Fatalf("NewDeviceFs failed: %v", err)
+	}
+
+	// A USB error means the connection is gone for good: the phone was
+	// unplugged, or the bus was reset and the device re-enumerated (what
+	// happens to a laptop waking from sleep). Serving on would present a
+	// mounted volume where every operation fails -- and nothing, not the
+	// Finder nor the watcher, can tell that apart from a healthy mount.
+	//
+	// Exit instead, so the watcher sees the daemon go away, unmounts the
+	// stale volume and mounts afresh. The one piece of teardown that is safe
+	// here runs; dev.Close() is deliberately *not* called, because closing a
+	// device that has already gone away blocks for the full USB timeout
+	// (~20s) and would delay the remount. The callback may fire from a FUSE
+	// thread mid-operation, so make it run at most once.
+	var fatalOnce sync.Once
+	dev.OnFatalError = func(err error) {
+		fatalOnce.Do(func() {
+			log.Printf("USB connection lost (%v); exiting for the watcher to remount", err)
+			root.OnUnmount()
+			os.Exit(1)
+		})
 	}
 
 	sec := time.Second

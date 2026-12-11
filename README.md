@@ -10,6 +10,17 @@ no third‑party GUI app.
 - **Read & write:** both work
 - **Visible in Finder:** yes
 
+## Quick start
+
+```sh
+./install.sh            # build + install; approve macFUSE's FSKit extension, then reboot
+# plug in the phone, unlock it once since it last booted, choose "File transfer"
+android-mtp status      # mounted?
+android-mtp doctor      # if not, what is wrong
+```
+
+Undo with `android-mtp unmount` and `./uninstall.sh`.
+
 ## Screenshots
 
 The phone shows up as an ordinary Finder volume, next to the Mac's own disks:
@@ -61,37 +72,66 @@ building first:
 
 What it does, and what it needs:
 
+- **Preflight.** Derives the Homebrew prefix (`brew --prefix` → `/opt/homebrew`
+  → `/usr/local`) and checks the architecture. The bundled binaries are
+  Apple‑Silicon (arm64) only: on an Intel Mac the build runs from source, and
+  with no Go toolchain the install stops with a clear error rather than failing
+  cryptically later.
+- **Checksums.** Every bundled artifact that is present (binaries, libusb, the
+  macFUSE DMG) is verified against `vendor/SHA256SUMS` before use; a mismatch
+  aborts the install.
 - **Binaries.** Builds `go-mtpfs` from `src/go-mtpfs` when a Go toolchain is
   present — the dependencies are vendored (`src/go-mtpfs/vendor`), so the build
   needs **no network** — otherwise it installs the prebuilt binaries from
-  `vendor/bin`. Either way they land in `/opt/homebrew/bin`.
+  `vendor/bin`. Either way they land in the Homebrew `bin`, are built
+  `-trimpath`, stamped with a version (`go-mtpfs -version`) and ad‑hoc signed so
+  a rebuild does not re‑trigger TCC prompts.
 - **libusb.** Uses the system copy if present, else installs the bundled
-  `vendor/lib/libusb-1.0.0.dylib` into `/opt/homebrew/lib`.
+  `vendor/lib/libusb-1.0.0.dylib` into the Homebrew `lib`.
 - **macFUSE 5.5.0.** Installs it from the bundled `vendor/macfuse/*.dmg` if it
-  is not already present (admin prompt). Its FSKit extension must then be
-  approved in **System Settings → General → Login Items & Extensions → File
-  System Extensions** and the Mac rebooted. See `notes/macfuse-fskit.md` if the
-  toggles are greyed out.
+  is not already present. Its FSKit extension must then be approved in
+  **System Settings → General → Login Items & Extensions → File System
+  Extensions** and the Mac rebooted. See `notes/macfuse-fskit.md` if the toggles
+  are greyed out.
 
   **macOS 26/27 install gate.** Writing to `/Library/Filesystems` now requires
   the *System Files* permission (`kTCCServiceSystemPolicySysAdminFiles`), which
   a headless install cannot be shown: `sudo installer` fails with *Operation
   not permitted* and leaves `macfuse.fs` absent. macFUSE must therefore be
   installed from the **GUI Installer**, which can present the prompt — so
-  `install.sh` opens `Installer.app` (or run it from Terminal.app). Approve any
-  *Installer wants to modify files managed by macOS* dialog. See
+  `install.sh` opens the package in `Installer.app` (or run it from
+  Terminal.app). Approve any *Installer wants to modify files managed by macOS*
+  dialog. `install.sh` then **waits for `macfuse.fs` to appear and exits
+  non‑zero if it does not** — it never reports success without it. See
   `notes/macfuse-fskit.md`.
 - **Watcher.** Installs the auto‑mount watcher. By default it is the
   **event‑driven** watcher: launchd starts `android-mtp-watch` only when the
   phone's MTP interface appears, so **nothing of ours runs while the phone is
   away**. `--watcher=poll` installs the older polling watcher instead (always
   resident, checks the bus every 5 s); `--no-watcher` installs no watcher at
-  all, leaving `android-mount`/`android-unmount` for on‑demand use. See
+  all, leaving `android-mtp mount`/`android-mtp unmount` for on‑demand use. See
   **Watchers** below.
 
 The only real prerequisites are macOS and, on a first‑time setup, an admin
 password for macFUSE. `./install.sh --force-prebuilt` skips the build;
 `--no-macfuse` leaves macFUSE alone.
+
+### Configuration
+
+Paths and tunables live in one place, `scripts/lib.sh`, and can be overridden
+by an environment variable or by a site config file. To mount two phones side
+by side, give each its own mount point and volume name:
+
+```sh
+# ${ANDROID_BREW_PREFIX}/etc/android-mtp.conf
+ANDROID_MOUNTPOINT=/Volumes/Pixel
+ANDROID_VOLNAME=Pixel
+```
+
+Other overridable values: `ANDROID_USB_TIMEOUT`, `ANDROID_POLL`,
+`ANDROID_MOUNT_WAIT`, `ANDROID_LOG_DIR`. `install.sh` generates the launchd
+plists from `launchd/*.plist.in` with these paths substituted, so nothing
+hard‑codes `/opt/homebrew`.
 
 ### Tested against
 
@@ -118,9 +158,15 @@ mounts it automatically and it appears in Finder.
 Manual control, if ever needed:
 
 ```sh
-android-mount -b     # mount and open in Finder
-android-unmount      # unmount cleanly
+android-mtp mount -b      # mount and open in Finder
+android-mtp unmount       # unmount cleanly
+android-mtp status        # watcher / daemon / mount state
+android-mtp logs -f       # follow the log
+android-mtp doctor        # diagnose a phone that will not mount
 ```
+
+`android-mount`, `android-unmount` and `android-automount` are kept as
+symlinks to `android-mtp`, so scripts that use the old names keep working.
 
 Diagnostic (talks MTP directly, bypassing Finder):
 
@@ -138,7 +184,7 @@ identically once mounted. They differ only in what runs while the phone is away.
 |---|---|---|---|
 | **event** (default) | `./install.sh` | **nothing** — launchd waits in the kernel | `android-mtp-watch` + one `android-automount` + `go-mtpfs` |
 | **poll** | `./install.sh --watcher=poll` | one `zsh` loop, an `ioreg` check every 5 s (~20 ms) | that loop + `go-mtpfs` |
-| **none** | `./install.sh --no-watcher` | nothing | mount by hand: `android-mount -b` |
+| **none** | `./install.sh --no-watcher` | nothing | mount by hand: `android-mtp mount -b` |
 
 The event watcher registers an IOKit launch event (`com.apple.iokit.matching`,
 class 6 / subclass 1 / protocol 1 = the MTP interface) and consumes it with
@@ -163,12 +209,14 @@ the job is not running at all, so the idle footprint is still zero.
 | `src/go-mtpfs/` | patched go-mtpfs fork + `mtptest/` diagnostic |
 | `src/android-mtp-watch.c` | the event watcher (compiled shim; default) |
 | `third_party/go-fuse/` | patched go-fuse v3 (vendored for the FSKit fix) |
-| `scripts/` | `android-mount`, `android-unmount`, `android-automount` |
-| `launchd/` | the LaunchAgent(s): event (default) and `-poll` watcher |
+| `scripts/` | `android-mtp` (one CLI), `lib.sh` (shared config), `ci.sh`, `check-go-fuse-drift.sh` |
+| `launchd/` | LaunchAgent templates (`*.plist.in`); `install.sh` fills in the paths |
+| `patches/` | the forks as reviewable patches, plus the drift check |
 | `notes/` | background: the macFUSE FSKit workaround |
 | `vendor/` | prebuilt binaries, libusb, and the macFUSE package (offline setup) |
 | `install.sh` | set the mount up from this folder |
 | `uninstall.sh` | remove everything it installed |
+| `CHANGELOG.md` | pinned versions and what changed |
 
 ## Local fixes carried in the fork
 
@@ -279,10 +327,13 @@ the third is an optimisation.
 ```
 
 It stops the watcher and daemon, unmounts the phone, deletes the installed
-binaries and logs, reverts the Image Capture hot‑plug default, re‑enables
-`com.apple.ptpcamerad`, and (unless `--keep-macfuse`) uninstalls macFUSE with
-its official uninstaller (admin prompt). **A reboot** is needed to fully
-deactivate macFUSE, and a **log out / back in** to re‑enable `ptpcamerad`.
+binaries and logs, removes the bundled libusb **only if it is byte‑for‑byte the
+copy this project installed** (Homebrew's is left alone), reverts the Image
+Capture hot‑plug default, re‑enables `com.apple.ptpcamerad`, and (unless
+`--keep-macfuse`) uninstalls macFUSE with its official uninstaller (admin
+prompt). An unknown option is rejected with exit 2 rather than silently doing a
+full uninstall. **A reboot** is needed to fully deactivate macFUSE, and a **log
+out / back in** to re‑enable `ptpcamerad`.
 
 > **macFUSE and App Management.** macOS protects the enabled File System
 > Extension bundle, so `rm` of `/Library/Filesystems/macfuse.fs` is denied even
@@ -306,7 +357,7 @@ launchctl bootout gui/$(id -u)/com.pinchiyadav.android-automount
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pinchiyadav.android-automount.plist
 
 # logs
-tail -f /tmp/android-automount.log
+android-mtp logs -f          # or: tail -f ~/Library/Logs/android/android-automount.log
 ```
 
 With the default **event** watcher, `launchctl list` and `pgrep` show **nothing**

@@ -17,59 +17,159 @@
 // storm. It only returns once the device is gone, leaving launchd idle and
 // nothing of ours running.
 //
-// Build:  clang -fblocks -O2 -o android-mtp-watch android-mtp-watch.c
-// (blocks and libSystem are all that is needed; no frameworks, no Go.)
+// Build:  clang -fblocks -Wall -O2 -framework IOKit -framework CoreFoundation \
+//             -o android-mtp-watch android-mtp-watch.c
+// (blocks, IOKit and CoreFoundation are all that is needed; no Go.)
+// install.sh passes -DAUTOMOUNT=... and -DLOGFILE=... for the install prefix
+// and log path.
 #include <xpc/xpc.h>
 #include <dispatch/dispatch.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
+#ifndef AUTOMOUNT
 #define AUTOMOUNT "/opt/homebrew/bin/android-automount"
-#define LOGFILE   "/tmp/android-automount.log"
+#endif
 
 static dispatch_semaphore_t g_event;
 
+// The log path: install.sh bakes it with -DLOGFILE, but a build without it
+// (e.g. the shipped prebuilt) derives it from $HOME so it still lands in the
+// same place the shell scripts use.
+static const char *log_path(void) {
+#ifdef LOGFILE
+	return LOGFILE;
+#else
+	static char buf[1024];
+	static int done = 0;
+	if (!done) {
+		const char *home = getenv("HOME");
+		if (home)
+			snprintf(buf, sizeof buf,
+			    "%s/Library/Logs/android/android-automount.log", home);
+		else
+			snprintf(buf, sizeof buf, "/tmp/android-automount.log");
+		done = 1;
+	}
+	return buf;
+#endif
+}
+
+// Create every directory component of path (best effort; mkdir ignores EEXIST
+// via the return value we discard).
+static void make_parents(const char *path) {
+	char tmp[1024];
+	snprintf(tmp, sizeof tmp, "%s", path);
+	for (char *p = tmp + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			mkdir(tmp, 0755);
+			*p = '/';
+		}
+	}
+}
+
 static void logline(const char *msg) {
-	FILE *f = fopen(LOGFILE, "a");
+	const char *path = log_path();
+	make_parents(path);
+	FILE *f = fopen(path, "a");
 	if (!f)
 		return;
-	fprintf(f, "mtp-watch: %s\n", msg);
+	time_t now = time(NULL);
+	struct tm tmv;
+	localtime_r(&now, &tmv);
+	char ts[32];
+	strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", &tmv);
+	fprintf(f, "%s  mtp-watch: %s\n", ts, msg);
 	fclose(f);
 }
 
-static int run(const char *cmd) {
-	int rc = system(cmd);
-	if (rc == -1)
+// Run a program without a shell: fork/exec with an explicit argv, then wait.
+// This removes the shell (and its PATH lookup, quoting and signal handling)
+// from the picture.
+static int run(const char *path, char *const argv[]) {
+	pid_t pid = fork();
+	if (pid < 0)
 		return -1;
-	if (WIFEXITED(rc))
-		return WEXITSTATUS(rc);
+	if (pid == 0) {
+		execv(path, argv);
+		_exit(127);
+	}
+	int status = 0;
+	if (waitpid(pid, &status, 0) < 0)
+		return -1;
+	if (WIFEXITED(status))
+		return WEXITSTATUS(status);
 	return 128;
 }
 
+static int run_automount(void) {
+	char *const argv[] = {(char *)AUTOMOUNT, "--supervise", NULL};
+	return run(AUTOMOUNT, argv);
+}
+
+// Read an integer property from an IOKit service, or -1 if absent/not numeric.
+static int int_prop(io_service_t svc, CFStringRef key) {
+	CFTypeRef v =
+	    IORegistryEntryCreateCFProperty(svc, key, kCFAllocatorDefault, 0);
+	if (!v)
+		return -1;
+	int r = -1;
+	if (CFGetTypeID(v) == CFNumberGetTypeID()) {
+		int64_t n = 0;
+		if (CFNumberGetValue((CFNumberRef)v, kCFNumberSInt64Type, &n))
+			r = (int)n;
+	}
+	CFRelease(v);
+	return r;
+}
+
 // True when a USB interface with class 6 (still image), subclass 1, protocol 1
-// (MTP) is present -- the same condition the poll watcher checks and the same
-// one the LaunchEvents match fires on.
+// (MTP) is attached -- the same condition the poll watcher checks and the same
+// one the LaunchEvents match fires on. Queries IOKit directly, so the three
+// attributes are always read from the same interface node: no text parsing,
+// no cross-interface false positives, and no shell.
 static int mtp_present(void) {
-	return run("ioreg -r -c IOUSBHostInterface -l 2>/dev/null | "
-		   "awk '/\"bInterfaceClass\" = 6/{c=1}"
-		   "/\"bInterfaceSubClass\" = 1/{s=1}"
-		   "/\"bInterfaceProtocol\" = 1/{p=1}"
-		   "END{exit !(c&&s&&p)}'") == 0;
+	CFMutableDictionaryRef match = IOServiceMatching("IOUSBHostInterface");
+	if (!match)
+		return 0;
+	io_iterator_t it = 0;
+	if (IOServiceGetMatchingServices(kIOMainPortDefault, match, &it) !=
+	    KERN_SUCCESS)
+		return 0;
+
+	int found = 0;
+	io_service_t svc;
+	while (!found && (svc = IOIteratorNext(it))) {
+		if (int_prop(svc, CFSTR("bInterfaceClass")) == 6 &&
+		    int_prop(svc, CFSTR("bInterfaceSubClass")) == 1 &&
+		    int_prop(svc, CFSTR("bInterfaceProtocol")) == 1)
+			found = 1;
+		IOObjectRelease(svc);
+	}
+	IOObjectRelease(it);
+	return found;
 }
 
 int main(void) {
 	g_event = dispatch_semaphore_create(0);
 	dispatch_queue_t q =
-		dispatch_queue_create("com.pinchiyadav.android-mtp-watch", NULL);
+	    dispatch_queue_create("com.pinchiyadav.android-mtp-watch", NULL);
 
 	xpc_set_event_stream_handler("com.apple.iokit.matching", q,
 	    ^(xpc_object_t event) {
-		const char *name = xpc_dictionary_get_string(
-		    event, XPC_EVENT_KEY_NAME);
-		logline(name ? name : "event");
-		dispatch_semaphore_signal(g_event);
-	});
+		    const char *name = xpc_dictionary_get_string(
+			event, XPC_EVENT_KEY_NAME);
+		    logline(name ? name : "event");
+		    dispatch_semaphore_signal(g_event);
+	    });
 
 	// RunAtLoad lands here with no pending event: give a real attach event a
 	// moment to arrive, then fall through regardless so an already-attached
@@ -80,7 +180,7 @@ int main(void) {
 	for (;;) {
 		// --supervise blocks while the phone is mounted and returns once
 		// the volume is down (unplugged, ejected, or the mount failed).
-		run(AUTOMOUNT " --supervise");
+		run_automount();
 		if (!mtp_present())
 			break; // phone gone -> exit, launchd goes idle
 		// Still attached but not mounted: wait for the next event (the

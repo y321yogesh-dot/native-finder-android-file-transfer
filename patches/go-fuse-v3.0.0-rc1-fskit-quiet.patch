@@ -1,0 +1,11 @@
+--- a/fskit/fskit_darwin.go
++++ b/fskit/fskit_darwin.go
+@@ -264,7 +264,7 @@
+ 	optsStr := strings.Join(formatOptions(&optsCopy), ",")
+ 
+ 	go func() {
+-		rc := api.mount(channelRetained, absMountPoint, optsStr, true)
++		rc := api.mount(channelRetained, absMountPoint, optsStr, false)
+ 		api.release(channelRetained)
+ 		s.mounted <- mfMountErr(rc)
+ 		close(s.mounted)

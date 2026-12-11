@@ -17,6 +17,10 @@ import (
 
 const noParent = 0xFFFFFFFF
 
+// version is stamped at build time with
+// -ldflags "-X main.version=$(git describe ...)".
+var version = "dev"
+
 func step(name string, f func() error) error {
 	start := time.Now()
 	err := f()
@@ -35,7 +39,13 @@ func main() {
 	size := flag.Int("size", 64, "number of bytes to write")
 	propList := flag.Bool("proplist", false, "probe GetObjectPropList instead of running the write test")
 	folder := flag.String("folder", "Download", "folder to probe with -proplist")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("mtptest %s\n", version)
+		return
+	}
 
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 

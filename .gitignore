@@ -8,4 +8,4 @@
 
 # The prebuilt artifacts under vendor/ (binaries, libusb, the macFUSE dmg)
 # are intentionally versioned so a clone is a complete offline setup.
-# Verify them against vendor/SHA256SUMS after cloning.
+# install.sh verifies them against vendor/SHA256SUMS before use.

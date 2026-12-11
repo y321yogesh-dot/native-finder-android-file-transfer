@@ -1,0 +1,323 @@
+#!/bin/zsh
+# android-mtp — one entry point for the Android MTP mount.
+#
+#   android-mtp mount [-b]                 mount (foreground; -b = background)
+#   android-mtp unmount                    unmount and stop the daemon
+#   android-mtp status                     watcher / daemon / mount state
+#   android-mtp logs [-f]                  show (optionally follow) the log
+#   android-mtp doctor                     diagnose a phone that will not mount
+#   android-mtp automount [--supervise]    watcher entry point (internal)
+#
+# android-mount, android-unmount and android-automount are installed as
+# symlinks to this file and dispatch on their own name, so the old commands
+# keep working.
+set -u
+
+# Locate lib.sh next to this script (through a symlink if need be).
+self="$(command -v -- "$0" 2>/dev/null || print -r -- "$0")"
+here="$(cd "$(dirname -- "${self}")" && pwd)"
+if [ -r "${here}/lib.sh" ]; then
+	. "${here}/lib.sh"
+elif [ -r "${here}/android-mtp-lib.sh" ]; then
+	. "${here}/android-mtp-lib.sh"
+else
+	print -u2 "android-mtp: cannot find lib.sh next to ${self}"
+	exit 1
+fi
+
+usage() {
+	cat <<'EOF'
+usage: android-mtp <command> [args]
+
+  mount [-b]        mount the phone (foreground; -b = background + reveal)
+  unmount           unmount and stop the mount daemon
+  status            show watcher, daemon and mount state
+  logs [-f]         show the log (-f follows it)
+  doctor            diagnose a phone that does not mount
+  automount [--supervise]   watcher entry point (internal)
+EOF
+}
+
+# Dispatch on our own name first (symlink entry points), then on argv[1].
+case "$(basename -- "$0")" in
+android-mount)     set -- mount "$@" ;;
+android-unmount)   set -- unmount "$@" ;;
+android-automount) set -- automount "$@" ;;
+esac
+cmd="${1:-}"
+[ -n "${cmd}" ] && shift
+
+require_daemon() {
+	if [ ! -x "${GO_MTPFS}" ]; then
+		print -u2 "go-mtpfs is missing from ${BIN} (run install.sh)"
+		exit 1
+	fi
+}
+
+cmd_mount() {
+	require_daemon
+	if is_mounted; then
+		print "already mounted at ${MOUNTPOINT}"
+		[ "${1:-}" = "-b" ] && open "${MOUNTPOINT}"
+		return 0
+	fi
+	# Remove a stale mount point left behind by an earlier crash.
+	if [ -d "${MOUNTPOINT}" ] && ! is_mounted; then
+		umount -f "${MOUNTPOINT}" 2>/dev/null || true
+	fi
+	if [ "${1:-}" = "-b" ]; then
+		if start_and_wait; then
+			print "mounted at ${MOUNTPOINT}"
+			open "${MOUNTPOINT}"
+		else
+			print -u2 "mount failed:"
+			tail -n 5 "${LOG}" >&2 2>/dev/null || true
+			kill_daemon
+			exit 1
+		fi
+	else
+		evict_ptpcamerad
+		exec "${GO_MTPFS}" -backend fskit -usb-timeout "${USB_TIMEOUT}" \
+			-volname "${VOLNAME}" "${MOUNTPOINT}"
+	fi
+}
+
+cmd_unmount() {
+	if ! is_mounted; then
+		print "nothing mounted at ${MOUNTPOINT}"
+		return 0
+	fi
+	kill_daemon
+	sleep 1
+	umount "${MOUNTPOINT}" 2>/dev/null \
+		|| umount -f "${MOUNTPOINT}" 2>/dev/null \
+		|| diskutil unmount force "${MOUNTPOINT}" >/dev/null 2>&1
+	if is_mounted; then
+		print -u2 "could not unmount ${MOUNTPOINT} (a file may still be open)"
+		exit 1
+	fi
+	print "unmounted ${MOUNTPOINT}"
+}
+
+cmd_status() {
+	local agent="com.pinchiyadav.android-automount"
+	local domain="gui/$(id -u)/${agent}"
+	print "prefix:    ${ANDROID_BREW_PREFIX}"
+	print "mountpoint: ${MOUNTPOINT}"
+	if launchctl print "${domain}" >/dev/null 2>&1; then
+		print "watcher:   loaded (${domain})"
+	else
+		print "watcher:   not running now (normal for the event watcher while no phone is attached)"
+	fi
+	if daemon_running; then
+		print "daemon:    running"
+	else
+		print "daemon:    not running"
+	fi
+	if is_mounted; then
+		print "mount:     mounted at ${MOUNTPOINT}"
+	else
+		print "mount:     not mounted"
+	fi
+}
+
+cmd_logs() {
+	android_log_init
+	if [ ! -f "${LOG}" ]; then
+		print "no log yet at ${LOG}"
+		return 0
+	fi
+	if [ "${1:-}" = "-f" ]; then
+		tail -n 200 -f "${LOG}"
+	else
+		tail -n 200 "${LOG}"
+	fi
+}
+
+cmd_doctor() {
+	local ok=0 warn=0 fail=0
+	row() { # status message
+		case "$1" in
+		ok) print "  [ ok ] $2"; ok=$((ok + 1)) ;;
+		warn) print "  [warn] $2"; warn=$((warn + 1)) ;;
+		*) print "  [FAIL] $2"; fail=$((fail + 1)) ;;
+		esac
+	}
+
+	if [ "$(uname -m)" = "arm64" ]; then
+		row ok "architecture arm64"
+	else
+		row warn "architecture $(uname -m): the prebuilt binaries are arm64-only; build from source with Go"
+	fi
+
+	if [ -d "${ANDROID_BREW_PREFIX}" ]; then
+		row ok "Homebrew prefix ${ANDROID_BREW_PREFIX}"
+	else
+		row fail "Homebrew prefix ${ANDROID_BREW_PREFIX} does not exist"
+	fi
+
+	if [ -x "${GO_MTPFS}" ]; then
+		row ok "go-mtpfs installed"
+	else
+		row fail "go-mtpfs missing from ${BIN} (run install.sh)"
+	fi
+
+	if [ -d /Library/Filesystems/macfuse.fs ]; then
+		row ok "macFUSE filesystem present"
+	else
+		row fail "macFUSE not installed (install it via ./install.sh, then reboot)"
+	fi
+
+	if fskit_enabled; then
+		row ok "FSKit macFUSE extension enabled"
+	else
+		row fail "FSKit extension not enabled -> System Settings > General > Login Items & Extensions > File System Extensions (see notes/macfuse-fskit.md)"
+	fi
+
+	if launchctl print "gui/$(id -u)/com.pinchiyadav.android-automount" >/dev/null 2>&1; then
+		row ok "watcher job loaded"
+	else
+		row warn "watcher job not currently loaded (expected for the event watcher with no phone attached)"
+	fi
+
+	if is_mounted; then
+		row ok "mounted at ${MOUNTPOINT}"
+	else
+		row warn "not mounted"
+	fi
+
+	if mtp_present; then
+		row ok "MTP device visible on the USB bus"
+		if [ -x "${MTPTEST}" ]; then
+			if "${MTPTEST}" -proplist >/dev/null 2>&1; then
+				row ok "mtptest -proplist passed (MTP session opens)"
+			else
+				row fail "mtptest -proplist failed: the device is held (often ptpcamerad) or not in File transfer mode"
+			fi
+		fi
+	else
+		row warn "no MTP interface on the USB bus (plug in the phone and choose \"File transfer\")"
+	fi
+
+	print
+	if (( fail == 0 )); then
+		print "doctor: ${ok} ok, ${warn} warn, ${fail} failed"
+	else
+		print "doctor: ${ok} ok, ${warn} warn, ${fail} failed -- see above" >&2
+		return 1
+	fi
+}
+
+# True when both macFUSE FSKit modules are enabled in the FSKit settings plist.
+# The plist is an array of module identifiers, so read it with plutil (defaults
+# read cannot handle a non-dictionary root).
+fskit_enabled() {
+	local p="${HOME}/Library/Group Containers/group.com.apple.fskit.settings/enabledModules.plist"
+	local out
+	out="$(plutil -p "${p}" 2>/dev/null)" || return 1
+	print -r -- "${out}" | grep -q '"io.macfuse.app.fsmodule.macfuse"' || return 1
+	print -r -- "${out}" | grep -q '"io.macfuse.app.fsmodule.macfuse-local"' || return 1
+	return 0
+}
+
+# --- Watcher: poll loop and --supervise (used by launchd) -------------------
+supervise() {
+	# --supervise: single-shot mode for the event watcher. Mount once, then
+	# block until the mount goes away (unplug, USB reset after sleep/wake, or
+	# eject), clean up, and return. The C watcher keeps the launchd event
+	# stream consumed while this runs, so it must not return while a phone is
+	# still attached -- it returns 1 in that case and waits for the next event.
+	if ! mtp_present; then
+		log "supervise: no MTP device present"
+		return 1
+	fi
+
+	if is_mounted && daemon_running; then
+		log "supervise: already mounted, watching"
+		while daemon_running && mtp_present; do sleep "${POLL}"; done
+		force_unmount
+		return 0
+	fi
+
+	force_unmount
+	if ! start_and_wait; then
+		log "supervise: mount not up (no storage yet / not File transfer)"
+		kill_daemon
+		return 1
+	fi
+
+	log "supervise: mounted OK at ${MOUNTPOINT}"
+	# Block until the mount goes away. go-mtpfs does not notice an idle
+	# unplug, so watch for the device disappearing as well. This runs only
+	# while a phone is mounted -- never when idle.
+	while daemon_running; do
+		sleep "${POLL}"
+		if ! mtp_present; then
+			log "supervise: device gone -> unmounting"
+			break
+		fi
+	done
+
+	force_unmount
+	log "supervise: cleaned up"
+	return 0
+}
+
+cmd_automount() {
+	# If launchd stops us (restart, logout), take the mount down too, so we
+	# don't leave a stale volume whose backing daemon is gone.
+	trap 'kill_daemon; umount -f "${MOUNTPOINT}" 2>/dev/null' EXIT TERM INT HUP
+
+	case "${1:-}" in
+	--supervise)
+		supervise
+		return $?
+		;;
+	esac
+
+	log "watcher started (poll ${POLL}s)"
+	while true; do
+		local delay="${POLL}"
+		if mtp_present; then
+			if is_mounted && daemon_running; then
+				: # healthy, leave it alone
+			else
+				log "MTP device present, not mounted -> mounting"
+				force_unmount
+				if start_and_wait; then
+					log "mounted OK at ${MOUNTPOINT}"
+				else
+					# go-mtpfs gave up: no storage areas yet (the phone
+					# is still bringing MTP up, or has not been unlocked
+					# since it booted), the USB mode is not File
+					# transfer, or the device is held elsewhere. Back
+					# off a little so we don't hammer the phone.
+					log "mount not up yet (no storage yet / not File transfer) -> retry"
+					kill_daemon
+					delay="${FAIL_BACKOFF}"
+				fi
+			fi
+		else
+			if is_mounted || daemon_running; then
+				log "MTP device gone -> unmounting"
+				force_unmount
+			fi
+		fi
+		sleep "${delay}"
+	done
+}
+
+case "${cmd}" in
+mount) cmd_mount "$@" ;;
+unmount) cmd_unmount "$@" ;;
+status) cmd_status "$@" ;;
+logs) cmd_logs "$@" ;;
+doctor) cmd_doctor "$@" ;;
+automount) cmd_automount "$@" ;;
+"" | -h | --help | help) usage ;;
+*)
+	print -u2 "android-mtp: unknown command: ${cmd}"
+	usage >&2
+	exit 2
+	;;
+esac

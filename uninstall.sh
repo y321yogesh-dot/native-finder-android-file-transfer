@@ -1,10 +1,10 @@
 #!/bin/zsh
 # uninstall.sh — remove everything install.sh put on this machine.
 #
-# Stops and removes the launchd watcher, unmounts the phone, deletes the
-# installed binaries and logs, reverts the two system tweaks this project
-# made (the Image Capture hot-plug default and the com.apple.ptpcamerad
-# disable), and uninstalls macFUSE.
+# Stops the launchd watcher, unmounts the phone, deletes the installed
+# binaries and logs, reverts the two system tweaks this project made (the
+# Image Capture hot-plug default and the com.apple.ptpcamerad disable), and
+# uninstalls macFUSE.
 #
 #   ./uninstall.sh                 remove everything, macFUSE included
 #   ./uninstall.sh --keep-macfuse  leave macFUSE installed
@@ -13,11 +13,11 @@
 # normally a reboot to fully deactivate. Re-enabling ptpcamerad also only
 # takes full effect after a log out / back in.
 set -u
-export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-BIN="/opt/homebrew/bin"
+REPO="$(cd "$(dirname "$0")" && pwd)"
+. "${REPO}/scripts/lib.sh"
+
 AGENT="com.pinchiyadav.android-automount"
-MOUNTPOINT="/Volumes/Android"
 UID_NUM="$(id -u)"
 DOMAIN="gui/${UID_NUM}/${AGENT}"
 MACFUSE_UNINSTALL="/Library/Filesystems/macfuse.fs/Contents/Resources/uninstall_macfuse.app/Contents/Resources/Scripts/uninstall_macfuse.sh"
@@ -25,7 +25,12 @@ MACFUSE_UNINSTALL="/Library/Filesystems/macfuse.fs/Contents/Resources/uninstall_
 UNINSTALL_MACFUSE=1
 for arg in "$@"; do
 	case "${arg}" in
-		--keep-macfuse) UNINSTALL_MACFUSE=0 ;;
+	--keep-macfuse) UNINSTALL_MACFUSE=0 ;;
+	*)
+		echo "unknown option: ${arg}" >&2
+		echo "usage: ./uninstall.sh [--keep-macfuse]" >&2
+		exit 2
+		;;
 	esac
 done
 
@@ -34,11 +39,11 @@ launchctl bootout "${DOMAIN}" 2>/dev/null || true
 rm -f "${HOME}/Library/LaunchAgents/${AGENT}.plist"
 
 echo "==> stopping the mount daemon and unmounting"
-pkill -f "^${BIN}/go-mtpfs " 2>/dev/null || true
-pkill -f "${BIN}/android-automount" 2>/dev/null || true
+pkill -f "^${GO_MTPFS} " 2>/dev/null || true
+pkill -f "${BIN}/android-mtp" 2>/dev/null || true
 pkill -f "${BIN}/android-mtp-watch" 2>/dev/null || true
 sleep 1
-if mount | grep -q " on ${MOUNTPOINT} "; then
+if is_mounted; then
 	umount "${MOUNTPOINT}" 2>/dev/null \
 		|| umount -f "${MOUNTPOINT}" 2>/dev/null \
 		|| diskutil unmount force "${MOUNTPOINT}" >/dev/null 2>&1 || true
@@ -46,8 +51,29 @@ fi
 
 echo "==> removing installed binaries"
 rm -f "${BIN}/go-mtpfs" "${BIN}/mtptest" \
+	"${BIN}/android-mtp" "${BIN}/android-mtp-lib.sh" \
 	"${BIN}/android-mount" "${BIN}/android-unmount" "${BIN}/android-automount" \
 	"${BIN}/android-mtp-watch"
+
+# The bundled libusb is only removed if it is byte-for-byte the one we ship;
+# if Homebrew (or anything else) owns that path, leave it alone.
+remove_bundled_libusb() {
+	local target="${LIB}/libusb-1.0.0.dylib"
+	[ -e "${target}" ] || return 0
+	local want
+	want="$(awk '$2 == "lib/libusb-1.0.0.dylib" { print $1 }' \
+		"${REPO}/vendor/SHA256SUMS" 2>/dev/null)"
+	if [ -n "${want}" ] && [ "$(shasum -a 256 "${target}" 2>/dev/null | awk '{print $1}')" = "${want}" ]; then
+		echo "==> removing the bundled libusb from ${LIB}"
+		rm -f "${target}"
+	else
+		echo "    leaving ${target} in place (not the bundled copy — likely Homebrew's)"
+	fi
+}
+remove_bundled_libusb
+
+echo "==> removing logs"
+rm -rf "${ANDROID_LOG_DIR}"
 rm -f /tmp/android-automount.log /tmp/android-mount.log
 
 echo "==> reverting the Image Capture hot-plug preference"
@@ -96,13 +122,14 @@ fi
 echo
 echo "==> verifying"
 status() { if eval "$2" >/dev/null 2>&1; then echo "  LEFT:   $1"; else echo "  gone:   $1"; fi; }
-status "launchd watcher"       "launchctl print ${DOMAIN}"
-status "LaunchAgent plist"     "test -e ${HOME}/Library/LaunchAgents/${AGENT}.plist"
-status "mount at ${MOUNTPOINT}" "mount | grep -q ' on ${MOUNTPOINT} '"
-status "go-mtpfs daemon"       "pgrep -f '^${BIN}/go-mtpfs '"
-status "installed binaries"    "test -e ${BIN}/go-mtpfs -o -e ${BIN}/android-automount -o -e ${BIN}/android-mtp-watch"
-status "project log"           "test -e /tmp/android-automount.log"
-status "ImageCapture tweak"    "defaults read com.apple.ImageCapture disableHotPlug"
+status "launchd watcher" "launchctl print ${DOMAIN}"
+status "LaunchAgent plist" "test -e ${HOME}/Library/LaunchAgents/${AGENT}.plist"
+status "mount at ${MOUNTPOINT}" "is_mounted"
+status "go-mtpfs daemon" "pgrep -f '^${GO_MTPFS} '"
+status "installed binaries" "test -e ${BIN}/go-mtpfs -o -e ${BIN}/android-mtp -o -e ${BIN}/android-mtp-watch"
+status "bundled libusb" "test -e ${LIB}/libusb-1.0.0.dylib"
+status "log directory" "test -e ${ANDROID_LOG_DIR}"
+status "ImageCapture tweak" "defaults read com.apple.ImageCapture disableHotPlug"
 if (( UNINSTALL_MACFUSE )); then
 	status "macFUSE filesystem" "test -e /Library/Filesystems/macfuse.fs"
 fi

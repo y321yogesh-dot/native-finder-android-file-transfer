@@ -1,9 +1,10 @@
 # vendor/ — offline bundle
 
 Everything here exists so `../install.sh` can set the mount up on a machine
-with **no network and no Go toolchain**. The large artifacts are kept on disk
-but are git-ignored (see `../.gitignore`); only this file and `SHA256SUMS` are
-tracked.
+with **no network and no Go toolchain**. The large artifacts are versioned
+(tracked) alongside this file and `SHA256SUMS`, so a clone is a complete
+offline setup. `install.sh` verifies every one of them against `SHA256SUMS`
+before use and aborts on a mismatch.
 
 | Path | What it is | Version |
 | --- | --- | --- |

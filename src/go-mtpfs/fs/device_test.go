@@ -1,6 +1,11 @@
+//go:build mtpdevice
+
 package fs
 
-// This test requires an unlocked android MTP device plugged in.
+// This test requires an unlocked android MTP device plugged in. Build/run
+// them explicitly:
+//
+//   go test -tags mtpdevice ./...
 
 import (
 	"bytes"
