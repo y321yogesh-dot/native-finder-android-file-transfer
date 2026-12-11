@@ -303,10 +303,5 @@ different mode is just `./install.sh --watcher=poll` (or `--no-watcher`).
 
 The project's own code (scripts, `install.sh`/`uninstall.sh`,
 `src/android-mtp-watch.c`, the launchd plists, docs) is under the **BSD
-3‑Clause** license in `LICENSE`.
-
-Bundled third‑party components keep their own licenses, included alongside
-them: **go‑mtpfs** and **go‑fuse** (both New BSD — `src/go-mtpfs/LICENSE`,
-`third_party/go-fuse/LICENSE`), the Go module dependencies under
-`src/go-mtpfs/vendor/`, **libusb** (LGPL‑2.1, `vendor/lib/`) and **macFUSE**
-(see the license inside `vendor/macfuse/`).
+3‑Clause** license in `LICENSE`. Bundled third‑party components and their
+licenses are listed in `THIRD_PARTY.md`.

@@ -27,18 +27,3 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
----
-
-This license covers the project's own code (install.sh, uninstall.sh,
-scripts/, src/android-mtp-watch.c, launchd/, and the documentation).
-
-Bundled third-party components keep their own licenses, which are included:
-
-- src/go-mtpfs/            github.com/hanwen/go-mtpfs  (New BSD, see its LICENSE)
-- third_party/go-fuse/     github.com/hanwen/go-fuse   (New BSD, see its LICENSE)
-                           vendored with a one-line macOS FSKit patch
-- src/go-mtpfs/vendor/     module dependencies (golang.org/x/sys, ebitengine/purego,
-                           github.com/hanwen/usb) — see each package for its license
-- vendor/lib/libusb-1.0.0.dylib   libusb (LGPL-2.1)
-- vendor/macfuse/macFUSE-5.5.0.dmg   macFUSE — see the license inside the package
