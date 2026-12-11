@@ -223,6 +223,14 @@ binaries and logs, reverts the Image Capture hot‑plug default, re‑enables
 `com.apple.ptpcamerad`, and (unless `--keep-macfuse`) uninstalls macFUSE with
 its official uninstaller (admin prompt). **A reboot** is needed to fully
 deactivate macFUSE, and a **log out / back in** to re‑enable `ptpcamerad`.
+
+> **macFUSE needs one GUI step.** macOS protects the enabled File System
+> Extension bundle with App Management — `rm` is denied even to root — so the
+> script cannot delete `/Library/Filesystems/macfuse.fs`. It prints how to
+> finish: either **System Settings → General → Login Items & Extensions → File
+> System Extensions**, or double‑click the bundled official uninstaller at
+> `/Library/Filesystems/macfuse.fs/Contents/Resources/uninstall_macfuse.app`.
+
 Re‑run `./install.sh` afterwards to set everything up again.
 
 ## Managing the watcher

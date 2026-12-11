@@ -55,17 +55,37 @@ echo "==> re-enabling com.apple.ptpcamerad"
 launchctl enable "gui/${UID_NUM}/com.apple.ptpcamerad" 2>/dev/null || true
 
 if (( UNINSTALL_MACFUSE )); then
+	echo "==> removing macFUSE user data and legacy files"
+	rm -rf "${HOME}/Library/Application Scripts/io.macfuse.app.fsmodule.macfuse" \
+		"${HOME}/Library/Application Scripts/io.macfuse.app.fsmodule.macfuse-local" \
+		"${HOME}/Library/Application Scripts/3T5GSNBU6W.io.macfuse.app" \
+		"${HOME}/Library/Containers/io.macfuse.app.fsmodule.macfuse" \
+		"${HOME}/Library/Containers/io.macfuse.app.fsmodule.macfuse-local" \
+		"${HOME}/Library/Group Containers/3T5GSNBU6W.io.macfuse.app" 2>/dev/null || true
+
 	echo "==> uninstalling macFUSE (admin required)"
 	if [ -x "${MACFUSE_UNINSTALL}" ]; then
 		osascript -e "do shell script \"${MACFUSE_UNINSTALL} \" with administrator privileges" \
 			|| echo "    macFUSE uninstaller reported an error or was cancelled" >&2
-	else
-		echo "    official uninstaller not found at ${MACFUSE_UNINSTALL}" >&2
 	fi
+	# Legacy framework and the preference pane are not App-Management
+	# protected, so they can be removed directly.
+	osascript -e "do shell script \"/bin/rm -rf /Library/Frameworks/OSXFUSE.framework /Library/PreferencePanes/macFUSE.prefPane\" with administrator privileges" 2>/dev/null || true
 	if command -v brew >/dev/null 2>&1; then
-		if brew list --cask macfuse >/dev/null 2>&1; then
-			brew uninstall --cask macfuse || true
-		fi
+		brew uninstall --cask macfuse 2>/dev/null || true
+	fi
+	# macOS protects the *enabled* File System Extension bundle with App
+	# Management: System Policy denies file-write-unlink even to root, so no
+	# script can delete it. The user has to finish it in the GUI.
+	if [ -e "/Library/Filesystems/macfuse.fs" ]; then
+		echo
+		echo "    macOS blocked deleting the macFUSE extension bundle (App"
+		echo "    Management). Finish it in the GUI, either:"
+		echo "      * System Settings -> General -> Login Items & Extensions"
+		echo "        -> File System Extensions, and remove macFUSE; or"
+		echo "      * double-click the official uninstaller in Finder:"
+		echo "        /Library/Filesystems/macfuse.fs/Contents/Resources/uninstall_macfuse.app"
+		echo "    then reboot."
 	fi
 fi
 
