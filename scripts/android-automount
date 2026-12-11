@@ -74,6 +74,64 @@ force_unmount() {
 # don't leave a stale volume whose backing daemon is gone.
 trap 'kill_daemon; umount -f "${MOUNTPOINT}" 2>/dev/null' EXIT TERM INT HUP
 
+# --supervise: single-shot mode for the event watcher (android-mtp-watch).
+# Mount once, then block until the mount daemon exits (unplug, a USB reset
+# after sleep/wake, or an eject), clean up, and return. android-mtp-watch
+# keeps the launchd event stream consumed for as long as this runs, so the
+# job must not return while the phone is still attached -- it returns with
+# status 1 in that case, and the caller waits for the next event.
+supervise() {
+	local pid
+
+	if ! mtp_present; then
+		log "supervise: no MTP device present"
+		return 1
+	fi
+
+	if is_mounted && daemon_running; then
+		# Already up (e.g. a manual mount). Supervise it without disturbing
+		# it; this path is rare, so a slow poll here is fine.
+		log "supervise: already mounted, watching"
+		while daemon_running; do sleep 5; done
+		force_unmount
+		return 0
+	fi
+
+	force_unmount
+	evict_ptpcamerad
+	nohup "${GO_MTPFS}" -backend fskit -usb-timeout "${USB_TIMEOUT}" \
+		-volname "${VOLNAME}" "${MOUNTPOINT}" >>"${LOG}" 2>&1 &
+	pid=$!
+
+	mounted=0
+	for _ in {1..${MOUNT_WAIT}}; do
+		sleep 1
+		if is_mounted && daemon_running; then mounted=1; break; fi
+		kill -0 "${pid}" 2>/dev/null || break # daemon gave up on its own
+	done
+
+	if (( ! mounted )); then
+		log "supervise: mount not up (no storage yet / not File transfer)"
+		kill_daemon
+		return 1
+	fi
+
+	log "supervise: mounted OK at ${MOUNTPOINT}"
+	# Block until the daemon exits -- no polling; wait(1) sleeps on the child.
+	wait "${pid}" 2>/dev/null
+
+	log "supervise: daemon exited, cleaning up"
+	force_unmount
+	return 0
+}
+
+case "${1:-}" in
+--supervise)
+	supervise
+	exit $?
+	;;
+esac
+
 log "watcher started (poll ${POLL}s)"
 
 while true; do

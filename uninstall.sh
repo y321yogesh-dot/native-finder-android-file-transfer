@@ -36,6 +36,7 @@ rm -f "${HOME}/Library/LaunchAgents/${AGENT}.plist"
 echo "==> stopping the mount daemon and unmounting"
 pkill -f "^${BIN}/go-mtpfs " 2>/dev/null || true
 pkill -f "${BIN}/android-automount" 2>/dev/null || true
+pkill -f "${BIN}/android-mtp-watch" 2>/dev/null || true
 sleep 1
 if mount | grep -q " on ${MOUNTPOINT} "; then
 	umount "${MOUNTPOINT}" 2>/dev/null \
@@ -45,7 +46,8 @@ fi
 
 echo "==> removing installed binaries"
 rm -f "${BIN}/go-mtpfs" "${BIN}/mtptest" \
-	"${BIN}/android-mount" "${BIN}/android-unmount" "${BIN}/android-automount"
+	"${BIN}/android-mount" "${BIN}/android-unmount" "${BIN}/android-automount" \
+	"${BIN}/android-mtp-watch"
 rm -f /tmp/android-automount.log /tmp/android-mount.log
 
 echo "==> reverting the Image Capture hot-plug preference"
@@ -98,7 +100,7 @@ status "launchd watcher"       "launchctl print ${DOMAIN}"
 status "LaunchAgent plist"     "test -e ${HOME}/Library/LaunchAgents/${AGENT}.plist"
 status "mount at ${MOUNTPOINT}" "mount | grep -q ' on ${MOUNTPOINT} '"
 status "go-mtpfs daemon"       "pgrep -f '^${BIN}/go-mtpfs '"
-status "installed binaries"    "test -e ${BIN}/go-mtpfs -o -e ${BIN}/android-automount"
+status "installed binaries"    "test -e ${BIN}/go-mtpfs -o -e ${BIN}/android-automount -o -e ${BIN}/android-mtp-watch"
 status "project log"           "test -e /tmp/android-automount.log"
 status "ImageCapture tweak"    "defaults read com.apple.ImageCapture disableHotPlug"
 if (( UNINSTALL_MACFUSE )); then

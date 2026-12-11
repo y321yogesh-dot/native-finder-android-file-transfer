@@ -56,6 +56,13 @@ What it does, and what it needs:
   approved in **System Settings → General → Login Items & Extensions → File
   System Extensions** and the Mac rebooted. See `notes/macfuse-fskit.md` if the
   toggles are greyed out.
+- **Watcher.** Installs the auto‑mount watcher. By default it is the
+  **event‑driven** watcher: launchd starts `android-mtp-watch` only when the
+  phone's MTP interface appears, so **nothing of ours runs while the phone is
+  away**. `--watcher=poll` installs the older polling watcher instead (always
+  resident, checks the bus every 5 s); `--no-watcher` installs no watcher at
+  all, leaving `android-mount`/`android-unmount` for on‑demand use. See
+  **Watchers** below.
 
 The only real prerequisites are macOS and, on a first‑time setup, an admin
 password for macFUSE. `./install.sh --force-prebuilt` skips the build;
@@ -97,14 +104,35 @@ mtptest -debug              # create / write / read-back test over MTP
 mtptest -proplist           # compare GetObjectPropList against per-file info
 ```
 
+## Watchers (idle footprint)
+
+Two auto‑mount strategies ship here; both mount at `/Volumes/Android` and behave
+identically once mounted. They differ only in what runs while the phone is away.
+
+| Mode | Install with | No phone attached | Phone mounted |
+|---|---|---|---|
+| **event** (default) | `./install.sh` | **nothing** — launchd waits in the kernel | `android-mtp-watch` + one `android-automount` + `go-mtpfs` |
+| **poll** | `./install.sh --watcher=poll` | one `zsh` loop, an `ioreg` check every 5 s (~20 ms) | that loop + `go-mtpfs` |
+| **none** | `./install.sh --no-watcher` | nothing | mount by hand: `android-mount -b` |
+
+The event watcher registers an IOKit launch event (`com.apple.iokit.matching`,
+class 6 / subclass 1 / protocol 1 = the MTP interface) and consumes it with
+`xpc_set_event_stream_handler(3)`, so launchd spawns it exactly when the
+interface appears. It deliberately **stays alive while the phone is attached** —
+exiting then would make launchd relaunch it in a loop (`xpc_events(3)`). It
+returns only once the phone is gone, leaving launchd idle. Implementation:
+`src/android-mtp-watch.c`; it delegates mounting to `android-automount
+--supervise`.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `src/go-mtpfs/` | patched go-mtpfs fork + `mtptest/` diagnostic |
+| `src/android-mtp-watch.c` | the event watcher (compiled shim; default) |
 | `third_party/go-fuse/` | patched go-fuse v3 (vendored for the FSKit fix) |
 | `scripts/` | `android-mount`, `android-unmount`, `android-automount` |
-| `launchd/` | the LaunchAgent that runs the watcher |
+| `launchd/` | the LaunchAgent(s): event (default) and `-poll` watcher |
 | `notes/` | background: the macFUSE FSKit workaround |
 | `vendor/` | prebuilt binaries, libusb, and the macFUSE package (offline setup) |
 | `install.sh` | set the mount up from this folder |
@@ -248,3 +276,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pinchiyadav.android-
 # logs
 tail -f /tmp/android-automount.log
 ```
+
+With the default **event** watcher, `launchctl list` and `pgrep` show **nothing**
+of ours while the phone is absent — that is expected, not a failure. The job
+only exists between the phone appearing and disappearing. Re‑installing with a
+different mode is just `./install.sh --watcher=poll` (or `--no-watcher`).

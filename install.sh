@@ -12,6 +12,8 @@
 #   ./install.sh                 build if possible, else use vendor binaries
 #   ./install.sh --force-prebuilt   always install vendor/bin
 #   ./install.sh --no-macfuse       do not touch macFUSE
+#   ./install.sh --watcher=poll     use the polling watcher (default: event)
+#   ./install.sh --no-watcher       install no watcher at all (mount on demand)
 set -eu
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -23,10 +25,15 @@ MACFUSE_FS="/Library/Filesystems/macfuse.fs"
 
 FORCE_PREBUILT=0
 INSTALL_MACFUSE=1
+WATCHER="event"
 for arg in "$@"; do
 	case "${arg}" in
-		--force-prebuilt) FORCE_PREBUILT=1 ;;
-		--no-macfuse)     INSTALL_MACFUSE=0 ;;
+		--force-prebuilt)  FORCE_PREBUILT=1 ;;
+		--no-macfuse)      INSTALL_MACFUSE=0 ;;
+		--watcher=poll)    WATCHER="poll" ;;
+		--watcher=event)   WATCHER="event" ;;
+		--no-watcher)      WATCHER="none" ;;
+		*) echo "unknown option: ${arg}" >&2; exit 2 ;;
 	esac
 done
 
@@ -80,6 +87,21 @@ install_binaries() {
 	fi
 }
 
+install_watch_binary() {
+	# The event watcher needs this compiled shim (it calls the XPC event API,
+	# which a shell script cannot). Only installed for --watcher=event.
+	if (( ! FORCE_PREBUILT )) && command -v clang >/dev/null 2>&1 \
+		&& [ -f "${REPO}/src/android-mtp-watch.c" ]; then
+		echo "==> building android-mtp-watch from source"
+		clang -fblocks -O2 -o "${BIN}/android-mtp-watch" \
+			"${REPO}/src/android-mtp-watch.c"
+	else
+		echo "==> installing prebuilt android-mtp-watch from vendor/bin"
+		install -m 755 "${REPO}/vendor/bin/android-mtp-watch" \
+			"${BIN}/android-mtp-watch"
+	fi
+}
+
 ensure_libusb() {
 	# The binaries link @loader_path/../lib/libusb-1.0.0.dylib, which resolves
 	# to /opt/homebrew/lib/libusb-1.0.0.dylib for the installed location.
@@ -98,19 +120,35 @@ if (( INSTALL_MACFUSE )); then
 fi
 install_binaries
 ensure_libusb
+if [ "${WATCHER}" = "event" ]; then
+	install_watch_binary
+fi
 
 echo "==> installing helper scripts"
 install -m 755 "${REPO}/scripts/android-mount"    "${BIN}/android-mount"
 install -m 755 "${REPO}/scripts/android-unmount"  "${BIN}/android-unmount"
 install -m 755 "${REPO}/scripts/android-automount" "${BIN}/android-automount"
 
-echo "==> installing LaunchAgent"
-mkdir -p "${HOME}/Library/LaunchAgents"
-install -m 644 "${REPO}/launchd/${AGENT}.plist" "${HOME}/Library/LaunchAgents/"
-
-echo "==> (re)loading watcher"
 UID_NUM="$(id -u)"
 DOMAIN="gui/${UID_NUM}/${AGENT}"
+
+if [ "${WATCHER}" = "none" ]; then
+	echo "==> no watcher requested; removing any existing one"
+	launchctl bootout "${DOMAIN}" 2>/dev/null || true
+	rm -f "${HOME}/Library/LaunchAgents/${AGENT}.plist"
+	echo
+	echo "Done (no watcher). Mount on demand with:  android-mount -b"
+	echo "Unmount with:                            android-unmount"
+	exit 0
+fi
+
+echo "==> installing LaunchAgent (${WATCHER} watcher)"
+mkdir -p "${HOME}/Library/LaunchAgents"
+PLIST_SRC="${REPO}/launchd/${AGENT}.plist"
+[ "${WATCHER}" = "poll" ] && PLIST_SRC="${REPO}/launchd/${AGENT}-poll.plist"
+install -m 644 "${PLIST_SRC}" "${HOME}/Library/LaunchAgents/${AGENT}.plist"
+
+echo "==> (re)loading watcher"
 if launchctl print "${DOMAIN}" >/dev/null 2>&1; then
 	launchctl bootout "${DOMAIN}" 2>/dev/null || true
 	# Wait until launchd has actually dropped it, else bootstrap returns EIO.
