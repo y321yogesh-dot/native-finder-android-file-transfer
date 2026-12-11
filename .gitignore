@@ -6,8 +6,6 @@
 *.test
 *.out
 
-# Large prebuilt artifacts bundled for offline setup.
-# They stay on disk so the folder is a complete setup, but are not versioned.
-vendor/bin/
-vendor/lib/
-vendor/macfuse/*.dmg
+# The prebuilt artifacts under vendor/ (binaries, libusb, the macFUSE dmg)
+# are intentionally versioned so a clone is a complete offline setup.
+# Verify them against vendor/SHA256SUMS after cloning.
