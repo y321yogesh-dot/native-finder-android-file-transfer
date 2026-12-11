@@ -29,7 +29,7 @@ This repo is that stack, made to work on Apple Silicon + macOS 27.
 
 - **`go-mtpfs`** implements the MTP protocol and exposes it as a FUSE
   filesystem. It is vendored here (`src/go-mtpfs`) with local fixes.
-- **macFUSE** (5.5.0, installed separately) provides the FUSE layer. Its
+- **macFUSE** (5.5.0, bundled in `vendor/macfuse/`) provides the FUSE layer. Its
   **FSKit** backend runs entirely in user space as a File System Extension,
   so no kernel extension or security downgrade is required.
 - **`go-fuse/v3`** (vendored in `third_party/go-fuse`) is patched so macFUSE
@@ -37,10 +37,29 @@ This repo is that stack, made to work on Apple Silicon + macOS 27.
 
 ## Install
 
-Prerequisites (Homebrew): `go`, `libusb`, and the **macFUSE** cask
-(5.5.0+). macFUSE's FSKit extension must be approved in
-**System Settings → General → Login Items & Extensions → File System
-Extensions**. See `notes/macfuse-fskit.md` if the toggles are greyed out.
+This folder is a complete, offline setup — nothing needs downloading or
+building first:
+
+```sh
+./install.sh
+```
+
+What it does, and what it needs:
+
+- **Binaries.** Builds `go-mtpfs` from `src/go-mtpfs` when a Go toolchain is
+  present; otherwise installs the prebuilt binaries from `vendor/bin`. Either
+  way they land in `/opt/homebrew/bin`.
+- **libusb.** Uses the system copy if present, else installs the bundled
+  `vendor/lib/libusb-1.0.0.dylib` into `/opt/homebrew/lib`.
+- **macFUSE 5.5.0.** Installs it from the bundled `vendor/macfuse/*.dmg` if it
+  is not already present (admin prompt). Its FSKit extension must then be
+  approved in **System Settings → General → Login Items & Extensions → File
+  System Extensions** and the Mac rebooted. See `notes/macfuse-fskit.md` if the
+  toggles are greyed out.
+
+The only real prerequisites are macOS and, on a first‑time setup, an admin
+password for macFUSE. `./install.sh --force-prebuilt` skips the build;
+`--no-macfuse` leaves macFUSE alone.
 
 ### Tested against
 
@@ -58,13 +77,6 @@ extension approval.
 | go-fuse | v3.0.0-rc1 source, vendored + patched (no VCS metadata kept) |
 | go-mtpfs | upstream `90e1693` + the fixes below |
 | Phone | POCO M5 (`Internal shared storage`); writes also verified on a CPH2793 |
-
-```sh
-./install.sh
-```
-
-This builds the binaries into `/opt/homebrew/bin`, installs the helper
-scripts, and loads the launchd watcher.
 
 ## Use
 
@@ -94,7 +106,9 @@ mtptest -proplist           # compare GetObjectPropList against per-file info
 | `scripts/` | `android-mount`, `android-unmount`, `android-automount` |
 | `launchd/` | the LaunchAgent that runs the watcher |
 | `notes/` | background: the macFUSE FSKit workaround |
-| `install.sh` | build + install everything |
+| `vendor/` | prebuilt binaries, libusb, and the macFUSE package (offline setup) |
+| `install.sh` | set the mount up from this folder |
+| `uninstall.sh` | remove everything it installed |
 
 ## Local fixes carried in the fork
 
@@ -196,6 +210,20 @@ the third is an optimisation.
   `stat` every file, and macOS revalidates through FSKit each time (raising
   the attribute TTL from 1 s had no measurable effect, so it is left at 1 s).
   Huge trees are therefore still linear — just ~7× faster than before.
+
+## Uninstall
+
+```sh
+./uninstall.sh                # remove everything, macFUSE included
+./uninstall.sh --keep-macfuse # remove this project but leave macFUSE
+```
+
+It stops the watcher and daemon, unmounts the phone, deletes the installed
+binaries and logs, reverts the Image Capture hot‑plug default, re‑enables
+`com.apple.ptpcamerad`, and (unless `--keep-macfuse`) uninstalls macFUSE with
+its official uninstaller (admin prompt). **A reboot** is needed to fully
+deactivate macFUSE, and a **log out / back in** to re‑enable `ptpcamerad`.
+Re‑run `./install.sh` afterwards to set everything up again.
 
 ## Managing the watcher
 

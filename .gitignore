@@ -5,3 +5,9 @@
 /bin/
 *.test
 *.out
+
+# Large prebuilt artifacts bundled for offline setup.
+# They stay on disk so the folder is a complete setup, but are not versioned.
+vendor/bin/
+vendor/lib/
+vendor/macfuse/*.dmg

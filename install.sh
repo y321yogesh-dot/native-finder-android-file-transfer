@@ -1,19 +1,103 @@
 #!/bin/zsh
-# install.sh — build and install the Android MTP mount.
+# install.sh — install the Android MTP mount from this folder.
 #
-# Builds the (patched) go-mtpfs binary from src/go-mtpfs, installs the helper
-# scripts into /opt/homebrew/bin, and (re)loads the launchd watcher.
+# Self-contained: builds go-mtpfs from src/go-mtpfs when a Go toolchain is
+# available, and otherwise falls back to the prebuilt binaries in vendor/bin.
+# Installs the helper scripts and the launchd watcher. macFUSE is installed
+# from the bundled package in vendor/macfuse/ if it is not already present.
+#
+# Requirements to *run* the mount: macOS, macFUSE 5.5.0 (bundled), and libusb
+# (bundled). A Go toolchain is optional (only needed to rebuild from source).
+#
+#   ./install.sh                 build if possible, else use vendor binaries
+#   ./install.sh --force-prebuilt   always install vendor/bin
+#   ./install.sh --no-macfuse       do not touch macFUSE
 set -eu
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
 BIN="/opt/homebrew/bin"
+LIB="/opt/homebrew/lib"
 AGENT="com.pinchiyadav.android-automount"
+MACFUSE_FS="/Library/Filesystems/macfuse.fs"
 
-echo "==> building go-mtpfs + mtptest"
-( cd "${REPO}/src/go-mtpfs" \
-    && go build -o "${BIN}/go-mtpfs" . \
-    && go build -o "${BIN}/mtptest" ./mtptest )
+FORCE_PREBUILT=0
+INSTALL_MACFUSE=1
+for arg in "$@"; do
+	case "${arg}" in
+		--force-prebuilt) FORCE_PREBUILT=1 ;;
+		--no-macfuse)     INSTALL_MACFUSE=0 ;;
+	esac
+done
+
+# Run one command as root. Uses a GUI authorization prompt so it also works
+# when this script is not attached to a terminal.
+admin() {
+	osascript -e "do shell script \"$1\" with administrator privileges"
+}
+
+install_macfuse() {
+	if [ -d "${MACFUSE_FS}" ]; then
+		echo "==> macFUSE already installed"
+		return 0
+	fi
+	local dmg
+	dmg="$(ls "${REPO}"/vendor/macfuse/*.dmg(N) 2>/dev/null | head -1 || true)"
+	if [ -z "${dmg}" ]; then
+		echo "WARNING: macFUSE is missing and no package is bundled in"
+		echo "         vendor/macfuse/. Install macFUSE 5.5.0 from"
+		echo "         https://macfuse.github.io/ before mounting." >&2
+		return 0
+	fi
+	echo "==> installing macFUSE from ${dmg}"
+	echo "    (admin required; afterwards approve the system extension in"
+	echo "     System Settings -> Privacy & Security and reboot)"
+	local mnt pkg
+	mnt="$(hdiutil attach -nobrowse -readonly -noverify "${dmg}" \
+		| grep -o '/Volumes/.*' | tail -1)"
+	pkg="$(find "${mnt}" -maxdepth 3 -name '*.pkg' 2>/dev/null | head -1)"
+	if [ -z "${pkg}" ]; then
+		echo "    could not find a .pkg inside ${dmg}" >&2
+		hdiutil detach "${mnt}" >/dev/null 2>&1 || true
+		return 0
+	fi
+	admin "/usr/sbin/installer -pkg '${pkg}' -target /" \
+		|| echo "    macFUSE install failed or was cancelled" >&2
+	hdiutil detach "${mnt}" >/dev/null 2>&1 || true
+	echo "    macFUSE package installed; approve + reboot if prompted."
+}
+
+install_binaries() {
+	if (( ! FORCE_PREBUILT )) && command -v go >/dev/null 2>&1 && [ -d "${REPO}/src/go-mtpfs" ]; then
+		echo "==> building go-mtpfs + mtptest from source"
+		( cd "${REPO}/src/go-mtpfs" \
+			&& go build -o "${BIN}/go-mtpfs" . \
+			&& go build -o "${BIN}/mtptest" ./mtptest )
+	else
+		echo "==> installing prebuilt binaries from vendor/bin"
+		install -m 755 "${REPO}/vendor/bin/go-mtpfs" "${BIN}/go-mtpfs"
+		install -m 755 "${REPO}/vendor/bin/mtptest"  "${BIN}/mtptest"
+	fi
+}
+
+ensure_libusb() {
+	# The binaries link @loader_path/../lib/libusb-1.0.0.dylib, which resolves
+	# to /opt/homebrew/lib/libusb-1.0.0.dylib for the installed location.
+	if [ -e "${LIB}/libusb-1.0.0.dylib" ]; then
+		return 0
+	fi
+	if [ -f "${REPO}/vendor/lib/libusb-1.0.0.dylib" ]; then
+		echo "==> installing bundled libusb into ${LIB}"
+		install -m 755 "${REPO}/vendor/lib/libusb-1.0.0.dylib" \
+			"${LIB}/libusb-1.0.0.dylib"
+	fi
+}
+
+if (( INSTALL_MACFUSE )); then
+	install_macfuse
+fi
+install_binaries
+ensure_libusb
 
 echo "==> installing helper scripts"
 install -m 755 "${REPO}/scripts/android-mount"    "${BIN}/android-mount"
@@ -38,7 +122,12 @@ fi
 launchctl bootstrap "gui/${UID_NUM}" "${HOME}/Library/LaunchAgents/${AGENT}.plist" \
 	|| launchctl kickstart -k "${DOMAIN}"
 
-echo
-echo "Done. Plug in the phone, unlock it, choose 'File transfer'."
-echo "It will mount at /Volumes/Android and appear in Finder."
-echo "Logs: /tmp/android-automount.log"
+cat <<'EOF'
+
+Done. Plug in the phone, unlock it once since it last booted, and choose
+"File transfer" in the USB notification. It mounts at /Volumes/Android and
+appears in Finder.
+
+Logs:      /tmp/android-automount.log
+Uninstall: ./uninstall.sh
+EOF
