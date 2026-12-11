@@ -75,16 +75,18 @@ if (( UNINSTALL_MACFUSE )); then
 		brew uninstall --cask macfuse 2>/dev/null || true
 	fi
 	# macOS protects the *enabled* File System Extension bundle with App
-	# Management: System Policy denies file-write-unlink even to root, so no
-	# script can delete it. The user has to finish it in the GUI.
+	# Management: System Policy denies file-write-unlink even to root, and the
+	# vendor's own uninstaller applet cannot get past it either. Finder can,
+	# because the user authorises it -- so ask Finder to delete the bundle.
+	if [ -e "/Library/Filesystems/macfuse.fs" ]; then
+		echo "==> removing the protected extension via Finder"
+		osascript -e 'tell application "Finder" to delete POSIX file "/Library/Filesystems/macfuse.fs"' 2>/dev/null || true
+	fi
 	if [ -e "/Library/Filesystems/macfuse.fs" ]; then
 		echo
-		echo "    macOS blocked deleting the macFUSE extension bundle (App"
-		echo "    Management). Finish it in the GUI, either:"
-		echo "      * System Settings -> General -> Login Items & Extensions"
-		echo "        -> File System Extensions, and remove macFUSE; or"
-		echo "      * double-click the official uninstaller in Finder:"
-		echo "        /Library/Filesystems/macfuse.fs/Contents/Resources/uninstall_macfuse.app"
+		echo "    macOS still holds the macFUSE extension bundle. Remove it in"
+		echo "    Finder and approve the App Management prompt:"
+		echo "      open /Library/Filesystems     # then drag macfuse.fs to the Trash"
 		echo "    then reboot."
 	fi
 fi
