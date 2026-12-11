@@ -208,18 +208,6 @@ cmd_doctor() {
 	fi
 }
 
-# True when both macFUSE FSKit modules are enabled in the FSKit settings plist.
-# The plist is an array of module identifiers, so read it with plutil (defaults
-# read cannot handle a non-dictionary root).
-fskit_enabled() {
-	local p="${HOME}/Library/Group Containers/group.com.apple.fskit.settings/enabledModules.plist"
-	local out
-	out="$(plutil -p "${p}" 2>/dev/null)" || return 1
-	print -r -- "${out}" | grep -q '"io.macfuse.app.fsmodule.macfuse"' || return 1
-	print -r -- "${out}" | grep -q '"io.macfuse.app.fsmodule.macfuse-local"' || return 1
-	return 0
-}
-
 # --- Watcher: poll loop and --supervise (used by launchd) -------------------
 supervise() {
 	# --supervise: single-shot mode for the event watcher. Mount once, then

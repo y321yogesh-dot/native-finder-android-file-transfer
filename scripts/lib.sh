@@ -106,6 +106,18 @@ mtp_present() {
 
 is_mounted() { mount | grep -q " on ${MOUNTPOINT} "; }
 
+# True when both macFUSE FSKit modules are enabled. The settings file is an
+# array of module identifiers, so read it with plutil (defaults read cannot
+# handle a non-dictionary root).
+fskit_enabled() {
+	local p="${HOME}/Library/Group Containers/group.com.apple.fskit.settings/enabledModules.plist"
+	local out
+	out="$(plutil -p "${p}" 2>/dev/null)" || return 1
+	print -r -- "${out}" | grep -q '"io.macfuse.app.fsmodule.macfuse"' || return 1
+	print -r -- "${out}" | grep -q '"io.macfuse.app.fsmodule.macfuse-local"' || return 1
+	return 0
+}
+
 # Anchor the pattern so it matches only the go-mtpfs daemon itself, never a
 # shell whose command line merely contains the path.
 daemon_running() { pgrep -f "^${GO_MTPFS} " >/dev/null 2>&1; }

@@ -65,26 +65,59 @@ preflight() {
 	fi
 }
 
-# Fail-closed check of every bundled artifact that is present, against
-# vendor/SHA256SUMS. Running a 22 MB installer and ad-hoc-signed binaries from
-# a clone is only safe if we know they are the ones we shipped.
+# Fail-closed check of the bundled artifacts against vendor/SHA256SUMS. Running
+# a 22 MB installer and ad-hoc-signed binaries from a clone is only safe if we
+# know they are the ones we shipped, so a missing or empty manifest is an error
+# rather than a silent pass.
 verify_vendor() {
 	local sums="${REPO}/vendor/SHA256SUMS"
-	[ -f "${sums}" ] || return 0
-	local rc=0 sum name f
+	local vend="${REPO}/vendor"
+	local have=0 d
+	for d in bin lib macfuse; do
+		[ -n "$(ls -A "${vend}/${d}" 2>/dev/null)" ] && have=1
+	done
+	if [ ! -f "${sums}" ]; then
+		if (( have )); then
+			echo "ERROR: bundled artifacts are present but vendor/SHA256SUMS is missing." >&2
+			return 1
+		fi
+		return 0 # a source-only checkout with no bundled artifacts
+	fi
+
+	local rc=0 checked=0 sum name f
 	while read -r sum name; do
 		[ -n "${sum}" ] && [ -n "${name}" ] || continue
+		checked=$((checked + 1))
 		f="${REPO}/vendor/${name}"
-		[ -e "${f}" ] || continue
+		# A file listed in the manifest but absent is only reported, not
+		# fatal: deleting e.g. the DMG to shrink a clone is legitimate.
+		if [ ! -e "${f}" ]; then
+			echo "note: vendor/${name} is listed but not present; skipping"
+			continue
+		fi
 		if ! printf '%s  %s\n' "${sum}" "${f}" | shasum -a 256 -c - >/dev/null 2>&1; then
 			echo "ERROR: checksum mismatch for vendor/${name}" >&2
 			rc=1
 		fi
 	done <"${sums}"
+
+	if (( have )) && (( checked == 0 )); then
+		echo "ERROR: vendor/SHA256SUMS lists no artifacts." >&2
+		rc=1
+	fi
 	if (( rc )); then
 		echo "       Refusing to install unverified bundled artifacts." >&2
 	fi
 	return ${rc}
+}
+
+# Abort unless a specific bundled file exists (used when a code path needs it,
+# e.g. the prebuilt binaries or the fallback libusb).
+need_vendor() { # <relative path under vendor/>
+	if [ ! -e "${REPO}/vendor/$1" ]; then
+		echo "ERROR: needed bundled file vendor/$1 is missing." >&2
+		exit 1
+	fi
 }
 
 install_macfuse() {
@@ -121,19 +154,25 @@ install_macfuse() {
 	open "${pkg}"
 
 	# Wait for the installer to place the filesystem, then check the real
-	# result rather than assuming success.
+	# result rather than assuming success. Break early if Installer is closed
+	# without installing (the user cancelled), instead of polling for 10 min.
 	local _
+	for _ in {1..5}; do
+		pgrep -qx Installer && break
+		sleep 1
+	done
 	for _ in {1..300}; do
 		[ -d "${MACFUSE_FS}" ] && break
+		pgrep -qx Installer || break
 		sleep 2
 	done
 	[ -n "${mnt}" ] && hdiutil detach "${mnt}" >/dev/null 2>&1 || true
 
 	if [ ! -d "${MACFUSE_FS}" ]; then
 		echo "ERROR: macFUSE is still not installed (${MACFUSE_FS} is missing)." >&2
-		echo "       Finish the Installer window that was just opened, or run:" >&2
-		echo "         open '${pkg}'" >&2
-		echo "       then re-run ./install.sh. See notes/macfuse-fskit.md." >&2
+		echo "       Install it from the disk image, then re-run ./install.sh:" >&2
+		echo "         open '${dmg}'    # then open the .pkg inside" >&2
+		echo "       See notes/macfuse-fskit.md." >&2
 		return 1
 	fi
 	echo "==> macFUSE installed (approve the extension and reboot if prompted)"
@@ -145,8 +184,12 @@ install_binaries() {
 	if (( ! FORCE_PREBUILT )) && command -v go >/dev/null 2>&1 && [ -d "${REPO}/src/go-mtpfs" ]; then
 		echo "==> building go-mtpfs + mtptest from source (${VERSION})"
 		# -mod=vendor: deps are vendored under src/go-mtpfs/vendor, so the
-		# build needs no network and no module cache.
-		( cd "${REPO}/src/go-mtpfs" && go vet -mod=vendor ./... )
+		# build needs no network and no module cache. The unit tests are
+		# hardware-free (the ones that need a phone are behind the mtpdevice
+		# tag), so run them here too -- a broken build must not be installed.
+		( cd "${REPO}/src/go-mtpfs" \
+			&& go vet -mod=vendor ./... \
+			&& go test -mod=vendor ./... )
 		( cd "${REPO}/src/go-mtpfs" \
 			&& go build -mod=vendor -trimpath -ldflags "${ldflags}" -o "${BIN}/go-mtpfs" . \
 			&& go build -mod=vendor -trimpath -ldflags "${ldflags}" -o "${BIN}/mtptest" ./mtptest )
@@ -155,6 +198,8 @@ install_binaries() {
 		codesign -s - --force "${BIN}/go-mtpfs" "${BIN}/mtptest" >/dev/null 2>&1 || true
 	else
 		echo "==> installing prebuilt binaries from vendor/bin"
+		need_vendor bin/go-mtpfs
+		need_vendor bin/mtptest
 		install -m 755 "${REPO}/vendor/bin/go-mtpfs" "${BIN}/go-mtpfs"
 		install -m 755 "${REPO}/vendor/bin/mtptest" "${BIN}/mtptest"
 	fi
@@ -174,6 +219,7 @@ install_watch_binary() {
 		codesign -s - --force "${BIN}/android-mtp-watch" >/dev/null 2>&1 || true
 	else
 		echo "==> installing prebuilt android-mtp-watch from vendor/bin"
+		need_vendor bin/android-mtp-watch
 		install -m 755 "${REPO}/vendor/bin/android-mtp-watch" "${BIN}/android-mtp-watch"
 	fi
 }
@@ -188,20 +234,15 @@ ensure_libusb() {
 		echo "==> installing bundled libusb into ${LIB}"
 		install -m 755 "${REPO}/vendor/lib/libusb-1.0.0.dylib" \
 			"${LIB}/libusb-1.0.0.dylib"
+	else
+		echo "ERROR: no system libusb in ${LIB} and no bundled copy in vendor/lib." >&2
+		echo "       go-mtpfs cannot load its USB library." >&2
+		exit 1
 	fi
 }
 
 gen_plist() { # <template> <destination>
 	sed -e "s|@BIN@|${BIN}|g" -e "s|@LOG@|${LOG}|g" "$1" >"$2"
-}
-
-fskit_enabled() {
-	local p="${HOME}/Library/Group Containers/group.com.apple.fskit.settings/enabledModules.plist"
-	local out
-	out="$(plutil -p "${p}" 2>/dev/null)" || return 1
-	print -r -- "${out}" | grep -q '"io.macfuse.app.fsmodule.macfuse"' || return 1
-	print -r -- "${out}" | grep -q '"io.macfuse.app.fsmodule.macfuse-local"' || return 1
-	return 0
 }
 
 # --- run --------------------------------------------------------------------

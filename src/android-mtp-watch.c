@@ -79,6 +79,9 @@ static void make_parents(const char *path) {
 static void logline(const char *msg) {
 	const char *path = log_path();
 	make_parents(path);
+	// Appends directly. Size-based rotation lives in scripts/lib.sh log(),
+	// which the shell watcher calls; event lines here are rare, so the file
+	// is rotated on the next shell-side write.
 	FILE *f = fopen(path, "a");
 	if (!f)
 		return;
